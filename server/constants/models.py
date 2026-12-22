@@ -5,12 +5,16 @@ OPENAI_MODELS = [
 ]
 
 ANTHROPIC_MODELS = [
+    "anthropic/claude-opus-5-6",
+    "anthropic/claude-sonnet-5-6",
     "anthropic/claude-opus-5-5",
     "anthropic/claude-opus-5",
     "anthropic/claude-sonnet-5-5",
 ]
 
 CLAUDE_CODE_MODELS = [
+    "claude_code/claude-opus-5-6",
+    "claude_code/claude-sonnet-5-6",
     "claude_code/claude-opus-5-5",
     "claude_code/claude-opus-5",
     "claude_code/claude-sonnet-5-5",
@@ -22,6 +26,8 @@ CLAUDE_CODE_MIN_CLI_VERSION = "2.1.280"
 
 # OpenRouter spells Anthropic versions with dots, unlike Anthropic's own API.
 OPENROUTER_ANTHROPIC_MODELS = [
+    "anthropic/claude-opus-5.6",
+    "anthropic/claude-sonnet-5.6",
     "anthropic/claude-opus-5.5",
     "anthropic/claude-opus-5",
     "anthropic/claude-sonnet-5.5",

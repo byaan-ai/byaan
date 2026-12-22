@@ -68,6 +68,10 @@ function formatModelName(modelPath: string): string {
 
   // Format specific model names for better readability
   const formatMap: Record<string, string> = {
+    "claude-opus-5-6": "Claude Opus 5.6",
+    "claude-opus-5.6": "Claude Opus 5.6",
+    "claude-sonnet-5-6": "Claude Sonnet 5.6",
+    "claude-sonnet-5.6": "Claude Sonnet 5.6",
     "claude-opus-5-5": "Claude Opus 5.5",
     "claude-opus-5.5": "Claude Opus 5.5",
     "claude-opus-5": "Claude Opus 5",

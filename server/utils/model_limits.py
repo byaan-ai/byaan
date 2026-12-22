@@ -17,6 +17,10 @@ MODEL_CONTEXT_LIMITS: dict[str, int] = {
     "gpt-5": 128_000,
     "gpt-4o": 128_000,
     # Anthropic
+    "claude-opus-5-6": 1_000_000,
+    "claude-opus-5.6": 1_000_000,
+    "claude-sonnet-5-6": 1_000_000,
+    "claude-sonnet-5.6": 1_000_000,
     "claude-opus-5-5": 1_000_000,
     "claude-opus-5.5": 1_000_000,
     "claude-opus-5": 1_000_000,

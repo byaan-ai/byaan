@@ -282,7 +282,7 @@ async def build_litellm_params(conn: LLMConnection, session=None, model: str = N
     if isinstance(extra_args, dict):
         params.update(extra_args)
 
-    logger.debug(f"build_litellm_params returning: {params}")
+    logger.debug(f"build_litellm_params returning model={params.get('model')}")
     return params
 
 
@@ -371,17 +371,16 @@ class ModelService:
                     return None
 
                 litellm_params = await build_litellm_params(llm_connection, db, model)
-                logger.info(f"LiteLLM params for {llm_connection_id}: {litellm_params}")
+                logger.info(f"LiteLLM model for {llm_connection_id}: {litellm_params.get('model')}")
 
                 if not litellm_params.get("model"):
                     error = ValueError(f"No model specified for LLMConnection: {llm_connection_id}")
                     logger.error(
-                        f"No model specified for LLMConnection: {llm_connection_id}. Params: {litellm_params}",
+                        f"No model specified for LLMConnection: {llm_connection_id}",
                         exc_info=error,
                         posthog_context={
                             "function": "ModelService.get_litellm_model_instance",
                             "llm_connection_id": llm_connection_id,
-                            "litellm_params": str(litellm_params),
                         },
                     )
                     return None
@@ -435,11 +434,11 @@ class ModelService:
                     return model_instance
                 except Exception as model_error:
                     logger.error(
-                        f"Failed to create LitellmModel with params {litellm_params}: {str(model_error)}",
+                        f"Failed to create LitellmModel for model {litellm_params.get('model')}: {str(model_error)}",
                         posthog_context={
                             "function": "ModelService.get_litellm_model_instance.create_model",
                             "llm_connection_id": llm_connection_id,
-                            "litellm_params": str(litellm_params),
+                            "model": litellm_params.get("model"),
                         },
                     )
                     raise

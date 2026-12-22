@@ -27,6 +27,16 @@ logger = get_logger(__name__)
 router = APIRouter()
 
 MASKED_API_KEY = "••••••••"
+SECRET_FIELDS = ("api_key", "aws_secret_access_key", "access_token", "refresh_token")
+
+
+def mask_secrets(config: dict) -> dict:
+    safe_config = {k: v for k, v in config.items() if k not in SECRET_FIELDS}
+    safe_config["api_key"] = MASKED_API_KEY if config.get("api_key") else None
+    for field in SECRET_FIELDS[1:]:
+        if config.get(field):
+            safe_config[field] = MASKED_API_KEY
+    return safe_config
 
 
 def validate_provider_config(provider_type: str, config: dict) -> None:
@@ -99,8 +109,7 @@ async def list_llm_connections(
             if conn.config:
                 try:
                     decrypted_config = await CryptoService.decrypt_config(conn.config, session)
-                    safe_config = {k: v for k, v in decrypted_config.items() if k not in ["api_key"]}
-                    safe_config["api_key"] = MASKED_API_KEY if decrypted_config.get("api_key") else None
+                    safe_config = mask_secrets(decrypted_config)
 
                     conn_data = LLMConnectionRead(
                         id=conn.id,
@@ -174,8 +183,7 @@ async def create_llm_connection(
         connection = await repo.create(create_data)
 
         decrypted_config = await CryptoService.decrypt_config(connection.config, session)
-        safe_config = {k: v for k, v in decrypted_config.items() if k not in ["api_key"]}
-        safe_config["api_key"] = MASKED_API_KEY
+        safe_config = mask_secrets(decrypted_config)
 
         return LLMConnectionRead(
             id=connection.id,
@@ -367,8 +375,7 @@ async def get_llm_connection(
         if connection.config:
             try:
                 decrypted_config = await CryptoService.decrypt_config(connection.config, session)
-                safe_config = {k: v for k, v in decrypted_config.items() if k not in ["api_key"]}
-                safe_config["api_key"] = MASKED_API_KEY if decrypted_config.get("api_key") else None
+                safe_config = mask_secrets(decrypted_config)
             except Exception:
                 safe_config = {"error": "Failed to decrypt configuration"}
         else:
@@ -433,14 +440,13 @@ async def update_llm_connection(
                 except Exception:
                     existing_decrypted = {}
 
-            # Preserve stored api_key when client sends the masked sentinel or no value
-            incoming_api_key = incoming_config.get("api_key")
-            if incoming_api_key in (MASKED_API_KEY, "", None):
-                existing_api_key = existing_decrypted.get("api_key")
-                if existing_api_key:
-                    incoming_config["api_key"] = existing_api_key
-                else:
-                    incoming_config.pop("api_key", None)
+            # Preserve stored secrets when client sends the masked sentinel or no value
+            for field in SECRET_FIELDS:
+                if incoming_config.get(field) in (MASKED_API_KEY, "", None):
+                    if existing_decrypted.get(field):
+                        incoming_config[field] = existing_decrypted[field]
+                    else:
+                        incoming_config.pop(field, None)
 
             provider_type = connection_data.type if connection_data.type is not None else existing.type
             validate_provider_config(provider_type, incoming_config)
@@ -455,8 +461,7 @@ async def update_llm_connection(
         if connection.config:
             try:
                 decrypted_config = await CryptoService.decrypt_config(connection.config, session)
-                safe_config = {k: v for k, v in decrypted_config.items() if k not in ["api_key"]}
-                safe_config["api_key"] = MASKED_API_KEY
+                safe_config = mask_secrets(decrypted_config)
             except Exception:
                 safe_config = {"error": "Failed to decrypt configuration"}
         else:
