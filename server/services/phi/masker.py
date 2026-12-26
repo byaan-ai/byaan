@@ -9,7 +9,7 @@ from typing import Any
 
 from server.services.phi import detector
 from server.services.phi.detector import DetectorUnavailable
-from server.services.phi.fields import is_person_container, is_sensitive_field, words
+from server.services.phi.fields import is_person_container, is_sensitive_child, is_sensitive_field, words
 from server.services.phi.lineage import Lineage
 from server.services.phi.text import (
     HIDDEN,
@@ -132,8 +132,6 @@ class Masker:
             return value if value is None or value == "" else HIDDEN
         if isinstance(value, dict):
             in_person = in_person or is_person_container(key)
-            # FHIR keeps record numbers in identifier.value and full names in name.text.
-            fhir_key = {"identifier": "value", "identifiers": "value", "name": "text"}.get(key.lower())
             pair_name = value.get("k") if "v" in value else None
             result: dict[str, Any] = {}
             for child_key, child in value.items():
@@ -142,7 +140,7 @@ class Masker:
                 safe_name = self._mask_key(name, depth > 0)
                 while safe_name in result:
                     safe_name += "+"
-                if name == fhir_key and child not in (None, "") and not isinstance(child, bool):
+                if is_sensitive_child(key, name) and child not in (None, "") and not isinstance(child, bool):
                     result[safe_name] = HIDDEN
                 else:
                     result[safe_name] = self._hide_or_walk(child, effective, in_person, depth)
@@ -150,7 +148,9 @@ class Masker:
         if isinstance(value, list | tuple):
             return [self._walk(item, key, in_person, depth) for item in value]
         if value is None or isinstance(value, bool | int | float):
-            return "[PHONE]" if _is_phone_number(value, key) else value
+            # A name chosen by the query, as in "contactNo AS total", says nothing about the value.
+            name = "" if key.lower() in self.lineage.categorical else key
+            return "[PHONE]" if _is_phone_number(value, name) else value
         return self._mask_string(key, str(value))
 
     def _hide_or_walk(self, value: Any, key: str, in_person: bool, depth: int) -> Any:
@@ -188,8 +188,10 @@ class Masker:
             in_person = in_person or is_person_container(key)
             for child_key, child in value.items():
                 name = str(child_key)
-                if isinstance(child, str) and self._is_name_field(name, in_person):
-                    for part in re.split(r"[\s,]+", child):
+                full_name = key.lower() == "name" and is_sensitive_child(key, name)
+                texts = child if isinstance(child, list | tuple) else [child]
+                if (full_name or self._is_name_field(name, in_person)) and all(isinstance(t, str) for t in texts):
+                    for part in re.split(r"[\s,]+", " ".join(texts)):
                         cleaned = part.strip(".'\"()")
                         if len(cleaned) >= 3 and not cleaned.isdigit():
                             self._known.add(cleaned)

@@ -7,6 +7,7 @@ never proof that its content is safe: ``SELECT nickname AS status`` does not mak
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -14,7 +15,12 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
-from server.services.phi.fields import is_categorical_field, is_person_container, is_sensitive_path
+from server.services.phi.fields import (
+    is_categorical_field,
+    is_person_container,
+    is_sensitive_child,
+    is_sensitive_path,
+)
 
 
 class LineageError(ValueError):
@@ -206,11 +212,16 @@ def _sql_uses_identifier(node: exp.Expression, lineage: Lineage, tables: set[str
         if name.lower() in tables and not column.table and not _keeps_row_field_names(column):
             return True
     # JSON paths such as payload->>'firstName'
+    keys: list[str] = []
     for literal in node.find_all(exp.Literal, exp.JSONPathKey):
         text = str(literal.this)
         is_path = isinstance(literal, exp.JSONPathKey) or isinstance(literal.parent, exp.Binary | exp.Func)
-        if is_path and " " not in text and is_sensitive_path(text.lstrip("$.")):
-            return True
+        if is_path and " " not in text:
+            keys.extend(part for part in re.split(r"[^\w-]+", text) if part and not part.isdigit())
+            if is_sensitive_path(text.lstrip("$.")):
+                return True
+    if any(is_sensitive_child(parent, child) for parent in keys for child in keys):
+        return True
     return False
 
 

@@ -360,3 +360,27 @@ async def test_names_and_record_numbers_in_nested_health_records():
     assert not re.search("Zorn|A778812", json.dumps(masked))
     assert masked["programName"] == "Knee Program"
     assert masked["resource"]["identifier"][0]["system"] == "urn:x"
+
+
+def test_health_record_paths_are_traced_when_renamed():
+    for path in ("payload->'identifier'->0->>'value'", "json_extract_path_text(payload, 'name', 'text')"):
+        assert "x" in sql_lineage(f"SELECT {path} AS x FROM t", "postgres").derived
+    assert "x" in sql_lineage("SELECT json_extract(payload, '$.identifier[0].value') AS x FROM t", "sqlite").derived
+    assert "x" not in sql_lineage("SELECT payload->'score'->>'value' AS x FROM t", "postgres").derived
+    assert "x" in mongo('db.t.aggregate([{$project: {x: "$resource.identifier.value"}}])').derived
+
+
+async def test_query_cannot_rename_a_phone_number_into_a_count():
+    lineage = sql_lineage("SELECT contact_no AS total FROM t", "postgres")
+    assert await Masker(True, lineage).mask([{"total": 5552013344}]) == [{"total": "[PHONE]"}]
+    lineage = mongo('db.t.aggregate([{$project: {visitId: "$contactNo"}}])')
+    assert await Masker(True, lineage).mask([{"visitId": 5552013344}]) == [{"visitId": "[PHONE]"}]
+
+
+async def test_names_in_health_records_are_removed_from_notes_too():
+    async def find_nothing(texts):
+        return [[] for _ in texts]
+
+    row = {"name": [{"text": "Zed Zorn"}], "contact": {"name": {"given": ["Quilla"]}}, "note": "Zorn met Quilla today"}
+    masked = await Masker(False, detect=find_nothing).mask(row)
+    assert masked["note"] == "[NAME] met [NAME] today"

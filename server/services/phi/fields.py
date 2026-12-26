@@ -90,11 +90,18 @@ def is_categorical_field(name: str) -> bool:
     return bool(parts) and parts[-1] in _CATEGORICAL_WORDS
 
 
+def is_sensitive_child(parent: str, child: str) -> bool:
+    """FHIR keeps record numbers in ``identifier.value`` and full names in ``name.text``."""
+    return (parent.lower(), child.lower()) in {("identifier", "value"), ("identifiers", "value"), ("name", "text")}
+
+
 def is_sensitive_path(path: str, person_context: bool = False) -> bool:
     """True when any segment of a dotted path is sensitive."""
     segments = path.split(".")
     for index, segment in enumerate(segments):
         if is_sensitive_field(segment):
+            return True
+        if index > 0 and is_sensitive_child(segments[index - 1], segment):
             return True
         if segment.lower() == "name":
             parent_is_person = index > 0 and is_person_container(segments[index - 1])
