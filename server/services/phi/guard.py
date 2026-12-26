@@ -5,12 +5,14 @@ from __future__ import annotations
 import functools
 import inspect
 import json
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
 from server.auth.tenant_context import set_tenant_id
 from server.db.session import get_async_session
+from server.services.phi.activity import count_removed, record
 from server.services.phi.fields import is_sensitive_path
 from server.services.phi.lineage import Lineage, LineageError, mongo_lineage, sql_lineage
 from server.services.phi.masker import Masker
@@ -34,7 +36,7 @@ _DIALECTS = {
 
 
 def _refused(reason: str) -> str:
-    return json.dumps({"success": False, "error": f"Result withheld by PHI masking: {reason}"}, indent=2)
+    return json.dumps({"success": False, "error": f"Result withheld by Remove PII: {reason}"}, indent=2)
 
 
 async def _load(ctx: Any, source_id: str | None) -> MaskingPolicy:
@@ -134,6 +136,7 @@ def phi_guard(source_arg: str | None) -> Callable[[Callable[..., Awaitable[str]]
                 policy = await _load(ctx, source_id)
             except Exception as error:
                 logger.warning("PHI masking policy could not be read: %s", type(error).__name__)
+                record(tool.__name__, source_id, "unknown", "withheld", reason="settings could not be read")
                 return _refused("the masking settings could not be read")
 
             if policy.redaction_rules and source_id:
@@ -141,14 +144,20 @@ def phi_guard(source_arg: str | None) -> Callable[[Callable[..., Awaitable[str]]
             if policy.mode is MaskingMode.OFF:
                 return await tool(ctx, *args, **kwargs)
 
+            log = functools.partial(record, tool.__name__, source_id, policy.mode.value)
             with suppress_telemetry():
                 output = await tool(ctx, *args, **kwargs)
+                started = time.perf_counter()
                 try:
-                    return await mask_output(output, arguments, policy)
+                    masked = await mask_output(output, arguments, policy)
+                    log("masked", removed=count_removed(masked), ms=round((time.perf_counter() - started) * 1000))
+                    return masked
                 except LineageError as error:
+                    log("withheld", reason="the query could not be checked")
                     return _refused(str(error))
                 except Exception as error:
                     logger.warning("PHI masking failed: %s", type(error).__name__)
+                    log("withheld", reason=type(error).__name__)
                     return _refused("masking failed")
 
         return guarded

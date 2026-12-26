@@ -15,7 +15,7 @@ Current guardrail layers include:
 - DuckDB SQL validation for uploaded/local file analysis.
 - Result limits and execution timeouts on tool paths.
 - Optional redaction rules for restricted tables, collections, and columns.
-- Optional [PHI masking](phi-masking.md) of personal identifiers in query results.
+- Optional [Remove PII](phi-masking.md) setting that masks personal identifiers in query results.
 
 ## SQL Databases
 

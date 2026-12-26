@@ -11,9 +11,9 @@ const MODES: Record<PhiMaskingMode, { label: string; description: string }> = {
   off: { label: 'Off', description: 'Query results reach the model unchanged.' },
   smart: {
     label: 'Smart',
-    description: 'Hides names, dates of birth, addresses, contact details and record numbers. Keeps the rest of each note.',
+    description: 'Removes names, birth dates, addresses, contact details and ID numbers. Keeps the rest of each note.',
   },
-  strict: { label: 'Strict', description: 'Hides identifier fields and all free text.' },
+  strict: { label: 'Strict', description: 'Removes those fields and hides all free text.' },
 };
 
 interface PhiMaskingControlProps {
@@ -36,13 +36,13 @@ export const PhiMaskingControl: React.FC<PhiMaskingControlProps> = ({ datasource
     onSuccess: (saved) => {
       queryClient.setQueryData(queryKey, saved);
       setDraftTerms(null);
-      showToast.success(saved ? `Patient data masking: ${MODES[saved.mode].label}` : 'Patient data masking saved');
+      showToast.success(saved ? `Remove PII: ${MODES[saved.mode].label}` : 'Remove PII setting saved');
     },
-    onError: (error: Error) => showToast.error(`Failed to save patient data masking: ${error.message}`),
+    onError: (error: Error) => showToast.error(`Failed to save the Remove PII setting: ${error.message}`),
   });
 
   if (isError) {
-    return <p className="mt-3 text-xs text-red-400">Patient data masking settings could not be loaded.</p>;
+    return <p className="mt-3 text-xs text-red-400">The Remove PII setting could not be loaded.</p>;
   }
   if (!settings) return null;
 
@@ -53,14 +53,14 @@ export const PhiMaskingControl: React.FC<PhiMaskingControlProps> = ({ datasource
     <div className="mt-3 space-y-2">
       <div className="flex items-center gap-2">
         <ShieldCheck className={`w-3.5 h-3.5 ${settings.mode === 'off' ? 'text-gray-500' : 'text-green-400'}`} />
-        <span className="text-xs text-gray-400 flex-1">Mask patient data</span>
+        <span className="text-xs text-gray-400 flex-1">Remove PII</span>
         <Select
           value={settings.mode}
           onValueChange={(mode) => save.mutate({ ...settings, mode: mode as PhiMaskingMode })}
           disabled={!canEdit || save.isPending}
         >
           <SelectTrigger
-            aria-label="Mask patient data"
+            aria-label="Remove PII"
             className="w-28 h-7 text-xs bg-[#1a1a1a] border-gray-700 text-white"
           >
             <SelectValue />
@@ -75,6 +75,9 @@ export const PhiMaskingControl: React.FC<PhiMaskingControlProps> = ({ datasource
         </Select>
       </div>
       <p className="text-xs text-gray-500">{MODES[settings.mode].description}</p>
+      {settings.mode !== 'off' && (
+        <p className="text-xs text-gray-500">Reduces exposure of personal data. Not HIPAA de-identification.</p>
+      )}
       {settings.mode === 'smart' && canEdit && (
         <form
           className="flex items-center gap-2"

@@ -331,3 +331,32 @@ def test_plain_schema_does_not_repeat_hidden_keys():
     masker = Masker(True, sql_lineage("SELECT json_object_agg(first_name, 1) AS o, id FROM t", "postgres"))
     schema = [{"id": "integer", "o": {"zed": "integer"}, "by": {"Zed Zorn": "integer", "open": "integer"}}]
     assert masker.mask_schema(schema) == [{"id": "integer", "o": {}, "by": {HIDDEN: "integer", "open": "integer"}}]
+
+
+@pytest.mark.parametrize("is_strict", [True, False])
+async def test_phone_stored_as_a_number_under_an_unclear_name(is_strict):
+    row = {"contactNo": 5552013344, "alt": [15552013344], "x": 5552013344.0}
+    masked = await (Masker(True) if is_strict else smart()).mask(row)
+    assert masked == {"contactNo": "[PHONE]", "alt": ["[PHONE]"], "x": "[PHONE]"}
+    kept = {"visitId": 5552013344, "createdAt": 1766764800, "ms": 1766764800000, "score": 7, "ratio": 0.5}
+    kept |= {"big": float("inf"), "none": float("nan")}
+    masked = await (Masker(True) if is_strict else smart()).mask(kept)
+    assert str(masked) == str(kept)
+
+
+async def test_names_and_record_numbers_in_nested_health_records():
+    row = {
+        "summary": {"patient_info": {"name": "Zed Zorn"}},
+        "resource": {"identifier": [{"system": "urn:x", "value": "A778812"}], "name": [{"text": "Zed Zorn"}]},
+        "toName": "Zed Zorn",
+        "surgeonName": "Zed Zorn",
+        "programName": "Knee Program",
+    }
+
+    async def find_nothing(texts):
+        return [[] for _ in texts]
+
+    masked = await Masker(False, detect=find_nothing).mask(row)
+    assert not re.search("Zorn|A778812", json.dumps(masked))
+    assert masked["programName"] == "Knee Program"
+    assert masked["resource"]["identifier"][0]["system"] == "urn:x"

@@ -13,7 +13,8 @@ _SENSITIVE_SEQUENCES: tuple[tuple[str, ...], ...] = tuple(
     tuple(phrase.split())
     for phrase in (
         "first name|last name|middle name|full name|maiden name|preferred name|nick name|legal name|patient name|"
-        "member name|contact name|caller name|guarantor name|subscriber name|display name|given name|family name|"
+        "member name|contact name|physician name|provider name|surgeon name|doctor name|clinician name|therapist name|"
+        "caregiver name|sender name|recipient name|to name|from name|by name|caller name|guarantor name|subscriber name|display name|given name|family name|"
         "firstname|lastname|middlename|fullname|nickname|surname|forename|given|family|initials|"
         "dob|birthday|birthdate|birth date|date of birth|"
         "phone|phones|phone number|telephone|mobile|cell|cellphone|fax|"
@@ -39,6 +40,9 @@ _PERSON_CONTAINERS = {
     "caregivers", "guarantor", "subscriber", "beneficiary", "beneficiaries", "customer", "customers", "employee",
     "employees", "candidate", "candidates", "vcard", "vcards", "recipient", "recipients",
 }  # fmt: skip
+
+# "patient_info" and "patientDetails" describe a patient too.
+_CONTAINER_SUFFIXES = {"info", "information", "details", "detail", "data", "demographics", "profile", "record"}
 
 _CATEGORICAL_WORDS = {
     "status", "type", "kind", "category", "channel", "role", "source", "code", "codes", "unit", "units", "currency",
@@ -74,6 +78,8 @@ def is_sensitive_field(name: str) -> bool:
 def is_person_container(name: str) -> bool:
     """True for tables, collections or objects that describe one person per record."""
     parts = words(name)
+    while len(parts) > 1 and parts[-1] in _CONTAINER_SUFFIXES:
+        parts = parts[:-1]
     return bool(parts) and parts[-1] in _PERSON_CONTAINERS
 
 

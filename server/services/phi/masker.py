@@ -32,6 +32,19 @@ _QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"|`[^`]*`|(?<==)\s*\([^)]*\)|(?<=contain
 _WRITTEN_KEY = re.compile(r"[A-Z][a-z'’-]+|.*[\s@].*|.*[^\x00-\x7f].*", re.S)
 
 
+# A US phone number stored as a number: area code and exchange never start with 0 or 1.
+_PHONE_DIGITS = re.compile(r"1?[2-9]\d{2}[2-9]\d{6}")
+_NOT_PHONE_WORDS = {
+    "id", "ids", "count", "total", "sum", "amount", "size", "bytes", "duration", "timestamp", "time", "at", "ms", "version",
+}  # fmt: skip
+
+
+def _is_phone_number(value: Any, key: str) -> bool:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value != value or value != value // 1:
+        return False
+    return bool(_PHONE_DIGITS.fullmatch(str(int(value)))) and not _NOT_PHONE_WORDS.intersection(words(key))
+
+
 class Masker:
     """Masks one tool result. ``strict`` hides all free text; otherwise only identifiers are removed from it."""
 
@@ -119,6 +132,8 @@ class Masker:
             return value if value is None or value == "" else HIDDEN
         if isinstance(value, dict):
             in_person = in_person or is_person_container(key)
+            # FHIR keeps record numbers in identifier.value and full names in name.text.
+            fhir_key = {"identifier": "value", "identifiers": "value", "name": "text"}.get(key.lower())
             pair_name = value.get("k") if "v" in value else None
             result: dict[str, Any] = {}
             for child_key, child in value.items():
@@ -127,12 +142,15 @@ class Masker:
                 safe_name = self._mask_key(name, depth > 0)
                 while safe_name in result:
                     safe_name += "+"
-                result[safe_name] = self._hide_or_walk(child, effective, in_person, depth)
+                if name == fhir_key and child not in (None, "") and not isinstance(child, bool):
+                    result[safe_name] = HIDDEN
+                else:
+                    result[safe_name] = self._hide_or_walk(child, effective, in_person, depth)
             return result
         if isinstance(value, list | tuple):
             return [self._walk(item, key, in_person, depth) for item in value]
         if value is None or isinstance(value, bool | int | float):
-            return value
+            return "[PHONE]" if _is_phone_number(value, key) else value
         return self._mask_string(key, str(value))
 
     def _hide_or_walk(self, value: Any, key: str, in_person: bool, depth: int) -> Any:

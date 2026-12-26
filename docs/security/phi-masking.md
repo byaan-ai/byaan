@@ -1,8 +1,8 @@
-# PHI Masking
+# Remove PII
 
-PHI masking removes personal identifiers from query results before they reach a model. It runs on the machine that runs Byaan and applies to both the in-app agent and MCP clients.
+**Remove PII** removes personal identifiers from query results before they reach a model. It runs on the machine that runs Byaan and applies to both the in-app agent and MCP clients.
 
-It is off by default and set per datasource, under **Mask patient data** in the datasource's schema view.
+It is off by default and set per datasource, under **Remove PII** in the datasource's schema view.
 
 | Mode | Identifier fields | Free text |
 | --- | --- | --- |
@@ -39,6 +39,16 @@ Without the model, Smart mode hides free text instead of returning it unmasked. 
 
 Sample rows and values are removed from schemas while masking is on, and the values in saved dashboard filters are replaced by their count.
 
+## Check that it works
+
+Each result carries `"phi_masking": "smart"` or `"strict"`. Every masked or withheld query also adds a line to `server/.data/remove-pii.log`, with counts only:
+
+```json
+{"time": "2026-01-05T10:00:00+00:00", "tool": "execute_sql_query", "source": "…", "mode": "smart", "status": "masked", "removed": {"HIDDEN": 4, "NAME": 2}, "ms": 160}
+```
+
+Set `BYAAN_REMOVE_PII_LOG` to write it elsewhere.
+
 If the settings cannot be read or masking fails, the result is withheld. While masking is on, tool errors are not sent to telemetry.
 
 Manual **Redact** rules apply over MCP as well, in every mode.
@@ -68,3 +78,5 @@ This is a small synthetic set. Measure on your own data before relying on it.
 - It guards against accidental exposure, not a determined attacker: filters still run on real values, so repeated queries can confirm a guess.
 - It covers the SQL, MongoDB, DuckDB, DynamoDB and Databricks query tools, saved queries, dashboard filter options and schema samples. It does not cover skill APIs, external MCP servers, dashboard screenshots, saved monitor findings, or what a user types into a chat.
 - Dashboards shown to users are not masked.
+
+Smart mode is weaker on call transcripts, above all when they are stored word by word. Use Strict for datasources that hold them.

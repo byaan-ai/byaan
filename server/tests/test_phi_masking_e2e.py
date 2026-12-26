@@ -35,6 +35,7 @@ def assert_nothing_leaked(output: str) -> None:
 @pytest.fixture
 async def byaan(test_engine, tmp_path, monkeypatch):
     """An MCP client connected to Byaan, with one clinic database registered."""
+    monkeypatch.setenv("BYAAN_REMOVE_PII_LOG", str(tmp_path / "default.log"))
     path = tmp_path / "clinic.db"
     database = sqlite3.connect(path)
     database.executescript(
@@ -330,3 +331,19 @@ def test_every_tool_that_returns_data_is_guarded():
         source = inspect.getsource(module)
         for name in names:
             assert re.search(rf"@phi_guard\([^)]*\)\nasync def {name}\(", source), name
+
+
+async def test_activity_log_has_counts_and_no_values(byaan, tmp_path, monkeypatch):
+    log = tmp_path / "remove-pii.log"
+    monkeypatch.setenv("BYAAN_REMOVE_PII_LOG", str(log))
+    query = "SELECT first_name, last_name, pain FROM patients WHERE last_name = 'Quillfeather'"
+    await byaan.query(query)
+    assert not log.exists()
+    await byaan.mode(MaskingMode.STRICT)
+    await byaan.query(query)
+    entry = json.loads(log.read_text())
+    assert (entry["tool"], entry["mode"], entry["status"]) == ("execute_sql_query", "strict", "masked")
+    assert entry["removed"]["HIDDEN"] >= 2
+    assert_nothing_leaked(log.read_text())
+    monkeypatch.setenv("BYAAN_REMOVE_PII_LOG", str(tmp_path))  # A folder cannot be written.
+    assert '"phi_masking": "strict"' in await byaan.query(query)
