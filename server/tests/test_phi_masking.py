@@ -508,3 +508,34 @@ async def test_mongo_lookup_pipeline_knows_it_reads_patients():
     lineage = mongo(f'db.programs.aggregate([{stage}, {{$project: {{program: "$name", p: 1}}}}])')
     masked = json.loads(await mask_without_detector({"program": "knee-90", "p": [{"label": "Zorn"}]}, lineage))
     assert masked == [{"program": "knee-90", "p": [{"label": HIDDEN}]}]
+
+
+@pytest.mark.parametrize("is_strict", [True, False])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "payload->>'Date of Birth'",
+        "payload->'Patient Info'->>'Date of Birth'",
+        "payload#>>'{Patient Info,Date of Birth}'",
+        "json_extract_path_text(payload, 'Date of Birth')",
+        "jsonb_path_query_first(payload, '$.\"Date of Birth\"')",
+        "jsonb_path_query_first(payload, 'strict $.birthDate'::jsonpath)",
+        "jsonb_path_query_first(payload, ('lax $.\"Date of Birth\"')::jsonpath)",
+        "CAST(payload->>'Date of Birth' AS date)",
+        "(payload->>('Date of Birth'))",
+        '"Date of Birth"',
+    ],
+)
+async def test_birth_dates_are_hidden_however_the_json_key_is_written(source, is_strict):
+    async def find_nothing(texts):
+        return [[] for _ in texts]
+
+    lineage = sql_lineage(f"SELECT {source} AS x FROM t", "postgres")
+    masked = await Masker(is_strict, lineage, detect=find_nothing).mask([{"x": "1951-03-14"}])
+    assert masked == [{"x": HIDDEN}]
+
+
+async def test_mongo_birth_date_with_spaces_in_its_name():
+    for path in ('"$Date of Birth"', '{$getField: "Date of Birth"}', '{$toString: "$info.Date of Birth"}'):
+        lineage = mongo(f"db.t.aggregate([{{$project: {{x: {path}}}}}])")
+        assert await Masker(True, lineage).mask([{"x": "1951-03-14"}]) == [{"x": HIDDEN}]

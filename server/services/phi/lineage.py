@@ -281,16 +281,27 @@ def _keeps_row_field_names(column: exp.Column) -> bool:
     return isinstance(node, exp.Alias)
 
 
+_JSON_PATH = re.compile(r"\s*(?:(?:strict|lax)\s+)?[${]", re.I)
+
+
+def _inside_json_call(node: exp.Expression) -> bool:
+    parent = node.parent
+    while parent is not None and not isinstance(parent, exp.Alias | exp.Query):
+        if isinstance(parent, exp.Func) and any("json" in name for name in _function_names(parent)):
+            return True
+        parent = parent.parent
+    return False
+
+
 def _path_keys(literal: exp.Expression) -> list[str]:
-    """The field names in a JSON path or key. Ordinary text gives none."""
+    """The field names in a JSON path or key, such as ``Date of Birth``. Ordinary text gives none."""
     text = str(literal.this)
-    is_key = isinstance(literal, exp.JSONPathKey)
-    if not is_key and not literal.is_string:
+    if isinstance(literal, exp.JSONPathKey):
+        return [text]
+    if not literal.is_string or (" " in text and not (_JSON_PATH.match(text) or _inside_json_call(literal))):
         return []
-    in_json_call = isinstance(literal.parent, exp.Func) and any("json" in n for n in _function_names(literal.parent))
-    if " " in text and not (is_key or in_json_call or text.lstrip()[:1] in {"$", "{"}):
-        return []
-    return [part for part in re.split(r"[^\w-]+", text) if part and not part.isdigit()]
+    keys = (key.strip() for key in re.split(r"[.,$\[\]{}()\"']+", text))
+    return [key for key in keys if key and not key.isdigit()]
 
 
 def _sql_keys(node: exp.Expression) -> list[str]:
@@ -314,7 +325,8 @@ def _sql_uses_identifier(node: exp.Expression, lineage: Lineage, tables: set[str
     # JSON paths such as payload->>'firstName'
     for literal in node.find_all(exp.Literal, exp.JSONPathKey):
         is_path = isinstance(literal, exp.JSONPathKey) or isinstance(literal.parent, exp.Binary | exp.Func)
-        if is_path and is_sensitive_path(".".join(_path_keys(literal))):
+        keys = _path_keys(literal) if is_path or _inside_json_call(literal) else []
+        if any(is_sensitive_path(key) for key in [*keys, ".".join(keys)]):
             return True
     return lineage.reads_identifier(_sql_keys(node))
 
