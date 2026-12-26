@@ -299,11 +299,15 @@ async def test_saved_query_output_is_masked():
     saved = {
         "success": True,
         "schema": {"type": "object", "properties": {"status": {"type": "string"}}},
-        "auto_filters_added": [{"id": "f1", "column": "last_name", "options": ["Quillfeather"]}],
+        "auto_filters_added": [
+            {"id": "f1", "field_name": "status", "options": ["Quillfeather", 3344], "operator": "eq"}
+        ],
     }
     masked = json.loads(await guard.mask_output(json.dumps(saved), arguments, policy))
     assert masked["schema"] == saved["schema"]
-    assert masked["auto_filters_added"] == [{"id": "f1", "column": "last_name", "options": [HIDDEN]}]
+    assert masked["auto_filters_added"] == [
+        {"id": "f1", "field_name": "status", "options": "[2 VALUES HIDDEN]", "operator": "eq"}
+    ]
     failed = json.dumps({"success": False, "error": "Key (last_name)=(Quillfeather) already exists"})
     assert_nothing_leaked(await guard.mask_output(failed, arguments, policy))
 

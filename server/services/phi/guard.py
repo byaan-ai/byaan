@@ -15,12 +15,14 @@ from server.services.phi.fields import is_sensitive_path
 from server.services.phi.lineage import Lineage, LineageError, mongo_lineage, sql_lineage
 from server.services.phi.masker import Masker
 from server.services.phi.policy import MaskingMode, MaskingPolicy, load_notebook_policy, load_policy
+from server.services.phi.text import HIDDEN
 from server.utils.custom_logger import get_logger, suppress_telemetry
 
 logger = get_logger(__name__)
 
 _DATA_KEYS = ("result", "data", "options")
-_FILTER_KEYS = ("auto_filters_added", "filters", "filter", "config", "filters_config", "updated_filter")
+_FILTER_KEYS = ("auto_filters_added", "filters", "filter")
+_FILTER_VALUE_KEYS = {"options", "default", "default_value", "value", "values"}
 _DIALECTS = {
     "pg": "postgres",
     "mysql": "mysql",
@@ -68,26 +70,19 @@ def _trace(arguments: dict[str, Any], db_type: str | None) -> Lineage:
     return sql_lineage(query.replace("\\n", "\n").replace("\\t", "\t"), _DIALECTS[db_type])
 
 
-async def _mask_filter_options(node: Any, masker: Masker) -> Any:
-    """Mask the values offered by saved dashboard filters and leave their settings readable."""
+def _without_filter_values(node: Any) -> Any:
+    """Hide the values in saved filters. A filter does not record which source column they came from."""
     if isinstance(node, list):
-        return [await _mask_filter_options(item, masker) for item in node]
+        return [_without_filter_values(item) for item in node]
     if not isinstance(node, dict):
         return node
-    column = str(node.get("column") or node.get("column_name") or node.get("field") or "option")
     result = {}
     for key, value in node.items():
-        if key in {"options", "default", "default_value", "value"} and value is not None:
-            result[key] = await masker.mask([{column.split(".")[-1]: item} for item in _as_list(value)])
-            values = [next(iter(row.values())) for row in result[key]]
-            result[key] = values if isinstance(value, list) else values[0]
+        if key in _FILTER_VALUE_KEYS and value is not None:
+            result[key] = f"[{len(value)} VALUES HIDDEN]" if isinstance(value, list) else HIDDEN
         else:
-            result[key] = await _mask_filter_options(value, masker)
+            result[key] = _without_filter_values(value)
     return result
-
-
-def _as_list(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else [value]
 
 
 async def mask_output(output: str, arguments: dict[str, Any], policy: MaskingPolicy) -> str:
@@ -104,7 +99,7 @@ async def mask_output(output: str, arguments: dict[str, Any], policy: MaskingPol
             payload[key] = await masker.mask(payload[key])
     for key in _FILTER_KEYS:
         if key in payload:
-            payload[key] = await _mask_filter_options(payload[key], masker)
+            payload[key] = _without_filter_values(payload[key])
     if "schema" in payload:
         payload["schema"] = masker.mask_schema(payload["schema"])
     for key in ("error", "message", "filter_bootstrap_message"):

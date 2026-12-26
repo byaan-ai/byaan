@@ -276,6 +276,11 @@ def test_sql_that_turns_fields_into_rows_is_refused(query):
         ('{$project: {status: "$nm"}}', {"status": "Zed"}),
         ('{$project: {a: {$objectToArray: "$$ROOT"}}}, {$unwind: "$a"}, {$project: {status: "$a.v"}}', {"status": "Zed"}),
         ('{$project: {n: {$strLenCP: "$firstName"}}}', {"n": 90}),
+        ('{$project: {status: {$getField: "nm"}}}', {"status": "Zed"}),
+        ('{$project: {status: {$ifNull: ["$nm", "none"]}}}', {"status": "Zed"}),
+        ('{$group: {_id: "$nm", n: {$sum: 1}}}, {$group: {_id: null, r: {$push: {k: "$_id", v: "$n"}}}}, '
+         '{$project: {r: {$arrayToObject: "$r"}}}', {"r": {"Zed": 1}}),
+        ('{$project: {r: {$setField: {field: "zed", input: "$$ROOT", value: 1}}}}', {"r": {"Zed": 1}}),
         ('{$group: {_id: null, o: {$push: {k: "$firstName", v: 1}}}}, {$project: {o: {$arrayToObject: "$o"}}}', {"o": {"Zed": 1}}),
     ],
 )  # fmt: skip

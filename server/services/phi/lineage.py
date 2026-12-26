@@ -56,7 +56,7 @@ def _until_stable(lineage: Lineage, step: Callable[[], None]) -> None:
 
 _KEEPS_FIELD_NAMES = {"$push", "$addToSet", "$first", "$last", "$mergeObjects"}
 _ONLY_COUNTS = {"$size", "$count"}
-_HIDES_FIELD_NAMES = {"$objectToArray", "$function", "$accumulator"}
+_HIDES_FIELD_NAMES = {"$objectToArray", "$arrayToObject", "$setField", "$function", "$accumulator"}
 _WHOLE_DOCUMENT = {"$$ROOT", "$$CURRENT"}
 
 
@@ -93,13 +93,6 @@ def _mongo_uses_identifier(node: Any, lineage: Lineage) -> bool:
     return False
 
 
-def _mongo_references(node: Any) -> list[str]:
-    if isinstance(node, str):
-        return [node] if node.startswith("$") else []
-    children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else []
-    return [reference for child in children for reference in _mongo_references(child)]
-
-
 def _mongo_assign(name: str, node: Any, lineage: Lineage) -> None:
     name = name.split(".")[-1]
     if isinstance(node, dict):
@@ -117,11 +110,10 @@ def _mongo_assign(name: str, node: Any, lineage: Lineage) -> None:
         return  # Nested under this name with its field names intact.
     if _mongo_uses_identifier(node, lineage):
         lineage.add_derived(name)
-    references = _mongo_references(node)
-    if references:
-        source = _mongo_path(references[0]).split(".")[-1]
-        direct = isinstance(node, str) and bool(source)
-        lineage.add_source(name, direct and lineage.is_categorical(source))
+    if isinstance(node, str) and node.startswith("$"):
+        lineage.add_source(name, lineage.is_categorical(_mongo_path(node).split(".")[-1]))
+    elif isinstance(node, dict | list):
+        lineage.add_source(name, False)
 
 
 def _mongo_walk(node: Any, lineage: Lineage) -> None:

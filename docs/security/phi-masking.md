@@ -37,7 +37,7 @@ Without the model, Smart mode hides free text instead of returning it unmasked. 
 3. **Text.** Patterns find phone numbers, emails, SSNs, dates of birth and HL7 patient segments. The local model finds names and addresses. Names found in a result's fields are also removed from its text.
 4. **Medical terms.** Terms such as "Baker cyst" and "Lachman negative" are kept. Add your own words, such as a product name, under **Words that are never names**.
 
-Sample rows and values are removed from schemas while masking is on.
+Sample rows and values are removed from schemas while masking is on, and the values in saved dashboard filters are replaced by their count.
 
 If the settings cannot be read or masking fails, the result is withheld. While masking is on, tool errors are not sent to telemetry.
 
