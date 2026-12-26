@@ -8,7 +8,7 @@ never proof that its content is safe: ``SELECT nickname AS status`` does not mak
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -16,9 +16,9 @@ import sqlglot
 from sqlglot import exp
 
 from server.services.phi.fields import (
-    has_sensitive_pair,
     is_categorical_field,
     is_person_container,
+    is_sensitive_child,
     is_sensitive_path,
 )
 
@@ -33,6 +33,9 @@ class Lineage:
     derived: set[str] = field(default_factory=set)
     # Lowercase output names that the query assigns, and whether every source is a categorical field.
     categorical: dict[str, bool] = field(default_factory=dict)
+    # Lowercase output names, and the source fields they were read from. ``{n: "$resource.name"}`` gives n -> name,
+    # so that ``n.text`` is still known to be a person's name.
+    origins: dict[str, set[str]] = field(default_factory=dict)
     all_values: bool = False
     person_context: bool = False
 
@@ -43,17 +46,44 @@ class Lineage:
         name = name.lower()
         self.categorical[name] = is_categorical and self.categorical.get(name, True)
 
+    def add_origins(self, name: str, sources: Iterable[str]) -> None:
+        found = {origin for source in sources for origin in self.names_for(source)} - {name.lower()}
+        if found:
+            self.origins.setdefault(name.lower(), set()).update(found)
+
+    def names_for(self, name: str) -> set[str]:
+        return {name, *self.origins.get(name.lower(), ())}
+
+    def is_person(self, name: str) -> bool:
+        return any(is_person_container(known) for known in self.names_for(name))
+
+    def is_sensitive_child(self, parent: str, child: str) -> bool:
+        if child.lower() == "name" and self.is_person(parent):
+            return True
+        return any(is_sensitive_child(known, child) for known in self.names_for(parent))
+
+    def reads_identifier(self, keys: list[str]) -> bool:
+        """Check all fields an expression reads together, because it can split a path into separate parts."""
+        names = [key for key in keys if key and not key.isdigit()]
+        if any(known.lower() in {"identifier", "identifiers"} for name in names for known in self.names_for(name)):
+            return True
+        return any(self.is_sensitive_child(parent, child) for parent in names for child in names)
+
     def is_categorical(self, name: str) -> bool:
         assigned = self.categorical.get(name.lower())
         return is_categorical_field(name) if assigned is None else assigned
 
 
+def _size(lineage: Lineage) -> tuple[int, dict[str, bool], int]:
+    return len(lineage.derived), dict(lineage.categorical), sum(map(len, lineage.origins.values()))
+
+
 def _until_stable(lineage: Lineage, step: Callable[[], None]) -> None:
     """Repeat until renames of renames have been followed."""
     for _ in range(50):
-        before = (len(lineage.derived), dict(lineage.categorical))
+        before = _size(lineage)
         step()
-        if (len(lineage.derived), lineage.categorical) == before:
+        if _size(lineage) == before:
             return
     raise LineageError("the query renames columns too many times to check")
 
@@ -109,8 +139,21 @@ def _mongo_keys(node: Any) -> list[str]:
         return []
     field = node.get("$getField")
     field = field.get("field") if isinstance(field, dict) else field
-    keys = [key for operator, value in node.items() if operator != "$literal" for key in _mongo_keys(value)]
+    skipped = _ONLY_COUNTS | {"$literal"}
+    keys = [key for operator, value in node.items() if operator not in skipped for key in _mongo_keys(value)]
     return [*keys, field] if isinstance(field, str) else keys
+
+
+def _mongo_reads_identifier(node: Any, lineage: Lineage) -> bool:
+    if _mongo_uses_identifier(node, lineage):
+        return True
+    keys = _mongo_keys(node)
+    if isinstance(node, str):  # One path: compare neighbours only, so identifier.system stays visible.
+        parts = [key for key in keys if not key.isdigit()]
+        if parts and lineage.reads_identifier(parts[-1:]):
+            return True
+        return any(lineage.is_sensitive_child(*pair) for pair in zip(parts, parts[1:], strict=False))
+    return lineage.reads_identifier(keys)
 
 
 def _mongo_assign(name: str, node: Any, lineage: Lineage) -> None:
@@ -128,8 +171,9 @@ def _mongo_assign(name: str, node: Any, lineage: Lineage) -> None:
             return
     if isinstance(node, str) and node in _WHOLE_DOCUMENT:
         return  # Nested under this name with its field names intact.
-    if _mongo_uses_identifier(node, lineage) or has_sensitive_pair(_mongo_keys(node)):
+    if _mongo_reads_identifier(node, lineage):
         lineage.add_derived(name)
+    lineage.add_origins(name, _mongo_keys(node)[-1:] if isinstance(node, str) else _mongo_keys(node))
     if isinstance(node, str) and node.startswith("$"):
         lineage.add_source(name, lineage.is_categorical(_mongo_path(node).split(".")[-1]))
     elif isinstance(node, dict | list):
@@ -147,6 +191,11 @@ def _mongo_walk(node: Any, lineage: Lineage) -> None:
             if key in {"$replaceRoot", "$replaceWith"}:
                 root = value.get("newRoot") if key == "$replaceRoot" and isinstance(value, dict) else value
                 _mongo_check_root(root, lineage)
+            if key in {"$lookup", "$graphLookup"} and isinstance(value, dict):
+                lineage.add_origins(str(value.get("as", "")).split(".")[-1], [str(value.get("from", ""))])
+            if key == "$unionWith":
+                source = value.get("coll") if isinstance(value, dict) else value
+                lineage.person_context = lineage.person_context or is_person_container(str(source))
             if key in {"$sortByCount", "groupBy"}:
                 _mongo_assign("_id", value, lineage)
             elif not key.startswith("$"):
@@ -164,8 +213,13 @@ def _mongo_check_root(node: Any, lineage: Lineage) -> None:
         return
     elif isinstance(node, dict) and not any(key.startswith("$") for key in node):
         _mongo_assign("", node, lineage)
-    elif not isinstance(node, str) or _mongo_uses_identifier(node, lineage):
+    elif not isinstance(node, str) or _mongo_reads_identifier(node, lineage):
         raise LineageError("the document is replaced by a computed value")
+    else:
+        source = _mongo_path(node).split(".")[-1]
+        if any(known.lower() == "name" for known in lineage.names_for(source)):
+            raise LineageError("the document is replaced by a name")
+        lineage.person_context = lineage.person_context or lineage.is_person(source)
 
 
 def mongo_lineage(parsed: dict[str, Any]) -> Lineage:
@@ -196,6 +250,12 @@ _ROWS_FROM_FIELDS = {
 }  # fmt: skip
 
 
+_ROWS_FROM_LISTS = {
+    "json_array_elements", "jsonb_array_elements", "json_array_elements_text", "jsonb_array_elements_text", "unnest",
+    "explode", "flatten",
+}  # fmt: skip
+
+
 def _function_names(node: exp.Expression) -> set[str]:
     names = {str(node.name).lower()} if isinstance(node, exp.Anonymous | exp.AnonymousAggFunc) else set()
     if isinstance(node, exp.Func):
@@ -216,6 +276,17 @@ def _keeps_row_field_names(column: exp.Column) -> bool:
     return isinstance(node, exp.Alias)
 
 
+def _sql_keys(node: exp.Expression) -> list[str]:
+    """Every column and JSON key an expression reads."""
+    columns = [column for column in node.find_all(exp.Column) if not column.find_ancestor(exp.Count)]
+    keys = [part for column in columns for part in (column.table, column.name) if part]
+    for literal in node.find_all(exp.Literal, exp.JSONPathKey):
+        text = str(literal.this)
+        if isinstance(literal, exp.JSONPathKey) or (literal.is_string and " " not in text):
+            keys.extend(part for part in re.split(r"[^\w-]+", text) if part and not part.isdigit())
+    return keys
+
+
 def _sql_uses_identifier(node: exp.Expression, lineage: Lineage, tables: set[str]) -> bool:
     for column in node.find_all(exp.Column):
         name = column.name
@@ -226,15 +297,13 @@ def _sql_uses_identifier(node: exp.Expression, lineage: Lineage, tables: set[str
         if name.lower() in tables and not column.table and not _keeps_row_field_names(column):
             return True
     # JSON paths such as payload->>'firstName'
-    keys = [part for column in node.find_all(exp.Column) for part in (column.table, column.name)]
     for literal in node.find_all(exp.Literal, exp.JSONPathKey):
         text = str(literal.this)
         is_path = isinstance(literal, exp.JSONPathKey) or isinstance(literal.parent, exp.Binary | exp.Func)
         if is_path and " " not in text:
-            keys.extend(part for part in re.split(r"[^\w-]+", text) if part and not part.isdigit())
             if is_sensitive_path(text.lstrip("$.")):
                 return True
-    return has_sensitive_pair(keys)
+    return lineage.reads_identifier(_sql_keys(node))
 
 
 def _projections(node: exp.Expression) -> list[exp.Expression]:
@@ -255,12 +324,21 @@ def _sql_pass(tree: exp.Expression, lineage: Lineage, tables: set[str]) -> None:
         if _sql_uses_identifier(source, lineage, tables):
             lineage.add_derived(alias.alias)
         if source.find(exp.Column):
+            lineage.add_origins(alias.alias, _sql_keys(source))
             lineage.add_source(alias.alias, _is_categorical_column(source, lineage))
             if not isinstance(source, exp.Column):
                 # Text in the expression may become a field name, as in json_object('status', nickname).
                 for literal in source.find_all(exp.Literal):
                     if literal.is_string:
                         lineage.add_source(str(literal.this), False)
+
+    for function in tree.find_all(exp.Func):
+        if _function_names(function) & _ROWS_FROM_LISTS:
+            # Without an alias the output column is called "value" or takes the function's name.
+            table = function.find_ancestor(exp.Table, exp.Lateral, exp.Unnest)
+            names = {"value", *_function_names(function), table.alias if table is not None else ""}
+            for name in names - {""}:
+                lineage.add_origins(name, _sql_keys(function))
 
     for table_alias in tree.find_all(exp.TableAlias):
         columns = table_alias.args.get("columns") or []

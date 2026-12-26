@@ -163,12 +163,16 @@ async def _serve() -> None:
     import fcntl
 
     directory = _runtime_dir()
-    lock = open(directory / "detector.lock", "w")  # noqa: SIM115 - held until the process exits
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return
+    # The lock is held while this process serves, so only one copy of the model is loaded.
+    with open(directory / "detector.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        await _serve_model()
 
+
+async def _serve_model() -> None:
     model = await asyncio.to_thread(_Model)
     path = _socket_path()
     path.unlink(missing_ok=True)

@@ -95,14 +95,6 @@ def is_sensitive_child(parent: str, child: str) -> bool:
     return (parent.lower(), child.lower()) in {("identifier", "value"), ("identifiers", "value"), ("name", "text")}
 
 
-def has_sensitive_pair(keys: list[str]) -> bool:
-    """True when an expression uses both halves of such a path, or reads a whole ``identifier`` object."""
-    names = [key for key in keys if key and not key.isdigit()]
-    if names and names[-1].lower() in {"identifier", "identifiers"}:
-        return True
-    return any(is_sensitive_child(parent, child) for parent in names for child in names)
-
-
 def is_sensitive_path(path: str, person_context: bool = False) -> bool:
     """True when any segment of a dotted path is sensitive."""
     segments = [segment for segment in path.split(".") if not segment.isdigit()]

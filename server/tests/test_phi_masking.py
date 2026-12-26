@@ -414,3 +414,73 @@ def test_ordinary_names_and_values_stay_visible():
 
 async def test_strict_hides_record_numbers_whatever_the_query_calls_them():
     assert await Masker(True).mask([{"x": "A778812", "y": "00778812"}]) == [{"x": HIDDEN, "y": HIDDEN}]
+
+
+# --- objects renamed by the query ---
+
+PERSON = {"name": "Zed Zorn"}
+NAME_OBJECT = [{"text": "Zed Zorn"}]
+RECORD = [{"system": "urn:x", "value": "A778812"}]
+
+
+async def mask_without_detector(row, lineage):
+    async def find_nothing(texts):
+        return [[] for _ in texts]
+
+    return json.dumps(await Masker(False, lineage, detect=find_nothing).mask([row]))
+
+
+@pytest.mark.parametrize(
+    ("query", "row"),
+    [
+        ("SELECT COALESCE(identifier, other) AS x FROM t", {"x": RECORD}),
+        ("SELECT other || (identifier->>'value') AS x FROM t", {"x": "1 A778812"}),
+        ("WITH a AS (SELECT payload->'name' AS n FROM t) SELECT n->>'text' AS m FROM a", {"m": "Zorn"}),
+        ("SELECT payload->'name' AS n FROM t", {"n": NAME_OBJECT}),
+        ("SELECT patient AS p FROM t", {"p": PERSON}),
+        ("SELECT e->>'value' AS x FROM t, jsonb_array_elements(payload->'identifier') e", {"x": "A778812"}),
+        ("SELECT value FROM t, jsonb_array_elements(payload->'identifier')", {"value": RECORD[0]}),
+        ("SELECT first_name, note AS status FROM t", {"first_name": "Zorn", "status": "Zorn"}),
+        ("SELECT mrn AS x FROM t", {"x": 778812}),
+    ],
+)
+async def test_sql_objects_keep_their_meaning_when_renamed(query, row):
+    assert not re.search("Zorn|778812", await mask_without_detector(row, sql_lineage(query, "postgres")))
+
+
+@pytest.mark.parametrize(
+    ("stages", "row"),
+    [
+        ('{$project: {x: {$ifNull: ["$identifier", "$other"]}}}', {"x": RECORD}),
+        ('{$project: {x: {$filter: {input: "$identifier", as: "i", cond: true}}}}', {"x": RECORD}),
+        ('{$project: {x: {$arrayElemAt: ["$resource.name", 0]}}}', {"x": NAME_OBJECT[0]}),
+        ('{$project: {n: "$resource.name"}}, {$project: {m: "$n.text"}}', {"m": "Zorn"}),
+        ('{$project: {n: "$resource.name"}}, {$project: {m: "$n"}}, {$project: {o: "$m"}}', {"o": NAME_OBJECT}),
+        ('{$project: {p: "$patient"}}, {$project: {q: "$p.name"}}', {"q": "Zorn"}),
+        ('{$lookup: {from: "patients", localField: "a", foreignField: "b", as: "p"}}', {"p": [PERSON]}),
+        ('{$unionWith: "patients"}', PERSON),
+        ('{$replaceRoot: {newRoot: "$patient"}}', PERSON),
+    ],
+)
+async def test_mongo_objects_keep_their_meaning_when_renamed(stages, row):
+    assert not re.search("Zorn|778812", await mask_without_detector(row, mongo(f"db.t.aggregate([{stages}])")))
+
+
+@pytest.mark.parametrize("root", ['"$identifier"', '"$resource.name"', '"$resource.identifier.0"'])
+def test_mongo_root_replaced_by_an_identifier_is_refused(root):
+    with pytest.raises(LineageError):
+        mongo(f"db.t.aggregate([{{$replaceRoot: {{newRoot: {root}}}}}])")
+
+
+async def test_ordinary_renames_are_not_hidden():
+    lineage = sql_lineage(
+        "SELECT name AS program, score->>'value' AS v, COUNT(identifier) AS n FROM programs GROUP BY 1, 2", "postgres"
+    )
+    row = {"program": "knee-90", "v": "7", "n": 3}
+    assert json.loads(await mask_without_detector(row, lineage)) == [row]
+    stages = (
+        '{$project: {program: "$name", system: "$identifier.system", n: {$size: "$identifier"}, v: "$score.value"}}, '
+        '{$lookup: {from: "programs", localField: "a", foreignField: "b", as: "p"}}'
+    )
+    row = {"program": "knee-90", "system": "urn:x/1", "n": 2, "v": 7, "p": [{"name": "knee-90"}]}
+    assert json.loads(await mask_without_detector(row, mongo(f"db.programs.aggregate([{stages}])"))) == [row]

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.services.phi import detector
 from server.services.phi.detector import DetectorUnavailable
-from server.services.phi.fields import is_person_container, is_sensitive_child, is_sensitive_field, words
+from server.services.phi.fields import is_sensitive_field, words
 from server.services.phi.lineage import Lineage
 from server.services.phi.text import (
     HIDDEN,
@@ -40,7 +41,9 @@ _NOT_PHONE_WORDS = {
 
 
 def _is_phone_number(value: Any, key: str) -> bool:
-    if isinstance(value, bool) or not isinstance(value, int | float) or value != value or value != value // 1:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    if not math.isfinite(value) or value != int(value):
         return False
     return bool(_PHONE_DIGITS.fullmatch(str(int(value)))) and not _NOT_PHONE_WORDS.intersection(words(key))
 
@@ -131,7 +134,7 @@ class Masker:
         if self.lineage.all_values and not isinstance(value, list | tuple | dict):
             return value if value is None or value == "" else HIDDEN
         if isinstance(value, dict):
-            in_person = in_person or is_person_container(key)
+            in_person = in_person or self.lineage.is_person(key)
             pair_name = value.get("k") if "v" in value else None
             result: dict[str, Any] = {}
             for child_key, child in value.items():
@@ -140,7 +143,11 @@ class Masker:
                 safe_name = self._mask_key(name, depth > 0)
                 while safe_name in result:
                     safe_name += "+"
-                if is_sensitive_child(key, name) and child not in (None, "") and not isinstance(child, bool):
+                if (
+                    self.lineage.is_sensitive_child(key, name)
+                    and child not in (None, "")
+                    and not isinstance(child, bool)
+                ):
                     result[safe_name] = HIDDEN
                 else:
                     result[safe_name] = self._hide_or_walk(child, effective, in_person, depth)
@@ -185,10 +192,10 @@ class Masker:
     def _collect_names(self, value: Any, key: str, in_person: bool) -> None:
         """Remember names held in structured fields so they can be removed from notes in the same result."""
         if isinstance(value, dict):
-            in_person = in_person or is_person_container(key)
+            in_person = in_person or self.lineage.is_person(key)
             for child_key, child in value.items():
                 name = str(child_key)
-                full_name = key.lower() == "name" and is_sensitive_child(key, name)
+                full_name = name.lower() == "text" and self.lineage.is_sensitive_child(key, name)
                 texts = child if isinstance(child, list | tuple) else [child]
                 if (full_name or self._is_name_field(name, in_person)) and all(isinstance(t, str) for t in texts):
                     for part in re.split(r"[\s,]+", " ".join(texts)):
