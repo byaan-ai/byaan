@@ -14,6 +14,7 @@ from server.services.database_operations import (
     DatabaseOperationsService,
     MongoConnector,
 )
+from server.services.phi.guard import phi_guard
 from server.tools.plan_tools import check_plan_gate
 from server.utils.custom_logger import get_logger
 
@@ -130,6 +131,7 @@ def _infer_result_schema(documents: list[dict]) -> dict[str, Any]:
 
 
 @function_tool
+@phi_guard("connection_id")
 async def execute_mongo_query(
     ctx: RunContextWrapper[Any],
     connection_id: str,

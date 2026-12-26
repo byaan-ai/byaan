@@ -1,0 +1,231 @@
+"""Tests for PHI masking. Every name and number is invented. The detector is faked, so no model is needed."""
+
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from server.services.database_operations import MongoConnector
+from server.services.phi.detector import DetectorUnavailable, chunks
+from server.services.phi.fields import is_sensitive_field
+from server.services.phi.lineage import LineageError, mongo_lineage, sql_lineage
+from server.services.phi.masker import Masker
+from server.services.phi.text import HIDDEN, Span, apply_spans, is_clinical_term, pattern_spans, refine_name
+
+PEOPLE = re.compile(r"\b(?:Danielle|Priya|Okafor|McMurray)\b", re.I)
+
+
+async def fake_detect(texts):
+    return [[Span(m.start(), m.end(), "NAME") for m in PEOPLE.finditer(text)] for text in texts]
+
+
+async def broken_detect(texts):
+    raise DetectorUnavailable("not running")
+
+
+def smart(lineage=None, **kwargs) -> Masker:
+    return Masker(False, lineage, detect=kwargs.pop("detect", fake_detect), **kwargs)
+
+
+def mongo(query: str):
+    return mongo_lineage(MongoConnector({})._parse_query(query))
+
+
+# --- field names ---
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["firstName", "last_name", "patientName", "dob", "dateOfBirth", "birthday", "phoneNumber", "cellPhone", "address1",
+     "zip_code", "email", "mrn", "mbi", "encrypted_ssn", "first_name_from_transcript", "queueAssigneeEmail",
+     "alternate_phones", "PATIENT_NAME"],
+)  # fmt: skip
+def test_identifier_fields_are_recognised(name):
+    assert is_sensitive_field(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["status", "_id", "patientId", "address_id", "phoneNumberNotValidForSMS", "emailSent", "requiresDobValidation",
+     "medicareStatus", "programName", "createdAt", "score", "capacity", "excellent", "familyHistoryCount"],
+)  # fmt: skip
+def test_descriptive_fields_are_kept(name):
+    assert not is_sensitive_field(name)
+
+
+# --- structured results ---
+
+
+async def test_nested_unknown_json_is_masked_and_useful_data_is_kept():
+    row = {
+        "_id": "66f0c1d2e3a4b5c6d7e8f901",
+        "status": "complete",
+        "score": 42,
+        "active": True,
+        "visitDate": "2026-05-04T10:00:00Z",
+        "meta": {"contact": {"nm": "Danielle", "tel": "+15552013344"}},
+        "patient": {"name": "Priya", "birthday": "1951-03-14", "phone": 5552013344},
+        "note": "Danielle walked 20 min, pain 3/10. McMurray test positive.",
+    }
+    masked = (await smart().mask([row]))[0]
+    assert masked == {
+        "_id": row["_id"],
+        "status": "complete",
+        "score": 42,
+        "active": True,
+        "visitDate": row["visitDate"],
+        "meta": {"contact": {"nm": "[NAME]", "tel": "[PHONE]"}},
+        "patient": {"name": HIDDEN, "birthday": HIDDEN, "phone": HIDDEN},
+        "note": "[NAME] walked 20 min, pain 3/10. McMurray test positive.",
+    }
+    assert row["patient"]["name"] == "Priya", "the original must not be modified"
+
+
+async def test_name_from_a_field_is_removed_from_notes_even_if_the_detector_misses_it():
+    row = {"firstName": "Zubeida", "lastName": "May", "note": "zubeida will return in May. Ms. May is well."}
+    masked = await smart().mask(row)
+    assert "zubeida" not in masked["note"].lower()
+    assert masked["note"].startswith("[NAME] will return in")
+
+
+async def test_json_inside_a_string_and_key_value_pairs():
+    masked = await smart().mask(
+        {"payload": json.dumps({"firstName": "Zed", "ok": True}), "pairs": [{"k": "lastName", "v": "Zorn"}]}
+    )
+    assert json.loads(masked["payload"]) == {"firstName": HIDDEN, "ok": True}
+    assert masked["pairs"] == [{"k": "lastName", "v": HIDDEN}]
+
+
+async def test_name_is_kept_for_things_and_hidden_for_people():
+    assert (await smart().mask([{"name": "Knee Program"}])) == [{"name": "Knee Program"}]
+    people = mongo("db.patients.find({})")
+    assert (await smart(people).mask([{"name": "Zed Zorn"}])) == [{"name": HIDDEN}]
+
+
+async def test_strict_mode_hides_text_and_keeps_structure():
+    row = {"status": "complete", "count": 3, "note": "Pain 3/10", "nm": "Zed", "at": "2026-01-02"}
+    masked = await Masker(True, detect=broken_detect).mask(row)
+    assert masked == {"status": "complete", "count": 3, "note": HIDDEN, "nm": HIDDEN, "at": "2026-01-02"}
+
+
+async def test_text_is_hidden_when_the_detector_is_down():
+    masker = smart(detect=broken_detect)
+    assert await masker.mask({"note": "Danielle is well", "status": "open"}) == {"note": HIDDEN, "status": "open"}
+    assert masker.detector_failed
+
+
+async def test_database_errors_do_not_leak_values():
+    message = "duplicate key: Key (phone)=(555-201-3344) for 'Danielle'"
+    for masker in (smart(), Masker(True), smart(detect=broken_detect)):
+        masked = await masker.mask_message(message)
+        assert "3344" not in masked and "Danielle" not in masked
+
+
+# --- text ---
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Call (555) 201-3344 or a.b@example.com", "Call [PHONE] or [EMAIL]"),
+        ("DOB: 03/14/1951, seen 05/04/2026", "DOB: [DOB], seen 05/04/2026"),
+        ("SSN 123-45-6789, BP 120/80, ROM 0-115", "SSN [SSN], BP 120/80, ROM 0-115"),
+        ("Lives at 42 Maple Street with a walker", "Lives at [ADDRESS] with a walker"),
+        ("MRN 00482913 on file", "MRN [ID] on file"),
+        ("MSH|x\nPID|1||99^^^||DOE^JANE\nPV1|1|O", "MSH|x\n[PATIENT SEGMENT]\nPV1|1|O"),
+        ("Oxford 31, 10 reps x 3, 500 mg, 6 weeks", "Oxford 31, 10 reps x 3, 500 mg, 6 weeks"),
+    ],
+)
+def test_patterns(text, expected):
+    assert apply_spans(text, pattern_spans(text)) == expected
+
+
+def test_medical_terms_are_kept_but_people_with_the_same_name_are_not():
+    def clinical(text, word):
+        start = text.index(word)
+        return is_clinical_term(text, start, start + len(word))
+
+    assert clinical("Baker cyst noted", "Baker")
+    assert clinical("Parkinson's disease", "Parkinson")
+    assert clinical("Takes Eliquis", "Eliquis")
+    assert not clinical("Mr. Baker cyst removed", "Mr. Baker")
+    assert not clinical("Spoke with Baker today", "Baker")
+
+
+def test_workspace_can_keep_its_own_words():
+    assert is_clinical_term("Ava texted", 0, 3, frozenset({"ava"}))
+
+
+def test_titles_are_kept_and_surname_first_names_are_covered():
+    assert refine_name("Mrs. Okafor called", 0, 11) == (5, 11)
+    assert refine_name("Banks, Will - seen", 7, 11) == (0, 11)
+    assert refine_name("Per Ann Lee, RN: ok", 4, 11) == (4, 11)
+
+
+def test_long_text_is_fully_covered_by_chunks():
+    text = " ".join(f"word{i}" for i in range(1000))
+    covered = {i for offset, piece in chunks(text) for i in range(offset, offset + len(piece))}
+    assert all(i in covered for i, c in enumerate(text) if c != " ")
+    assert all(text[offset : offset + len(piece)] == piece for offset, piece in chunks(text))
+
+
+# --- renamed columns ---
+
+
+@pytest.mark.parametrize(
+    ("query", "column"),
+    [
+        ("SELECT first_name AS x FROM t", "x"),
+        ("SELECT UPPER(t.last_name) || '!' AS x FROM t", "x"),
+        ("WITH a AS (SELECT dob AS d FROM t) SELECT d AS x FROM a", "x"),
+        ("SELECT x FROM (SELECT phone FROM t) AS s(x)", "x"),
+        ("SELECT status FROM t UNION ALL SELECT first_name FROM t", "status"),
+        ("SELECT payload->>'firstName' AS x FROM t", "x"),
+        ("SELECT p::text AS x FROM t p", "x"),
+        ("SELECT name AS x FROM patients", "x"),
+        ("SELECT CASE WHEN a THEN email ELSE '' END AS x FROM t", "x"),
+        ("SELECT string_agg(first_name, ',') AS x FROM t", "x"),
+    ],
+)
+def test_sql_renames_are_followed(query, column):
+    assert column in sql_lineage(query, "postgres").derived
+
+
+def test_sql_without_identifiers_is_untouched():
+    lineage = sql_lineage("SELECT status AS s, COUNT(*) AS n FROM visits WHERE first_name = 'A' GROUP BY 1", "postgres")
+    assert lineage.derived == set()
+
+
+@pytest.mark.parametrize(
+    "query", ["SELECT UPPER(first_name) FROM t", "SELECT FROM WHERE ((", "SELECT * FROM a UNION SELECT b FROM c"]
+)
+def test_sql_that_cannot_be_checked_is_refused(query):
+    with pytest.raises(LineageError):
+        sql_lineage(query, "postgres")
+
+
+@pytest.mark.parametrize(
+    ("stage", "field"),
+    [
+        ('{$project: {x: "$firstName"}}', "x"),
+        ('{$project: {x: {$concat: ["$status", " ", "$contact.lastName"]}}}', "x"),
+        ('{$group: {_id: "$email", n: {$sum: 1}}}', "_id"),
+        ('{$group: {_id: null, x: {$push: "$phoneNumber"}}}', "x"),
+        ('{$addFields: {a: "$dob"}}, {$project: {x: "$a"}}', "x"),
+        ('{$sortByCount: "$lastName"}', "_id"),
+        ('{$project: {x: {$getField: "firstName"}}}', "x"),
+        ('{$project: {x: {$map: {input: "$kin", as: "k", in: "$$k.firstName"}}}}', "x"),
+        ('{$facet: {a: [{$project: {x: "$mrn"}}]}}', "x"),
+    ],
+)  # fmt: skip
+def test_mongo_renames_are_followed(stage, field):
+    assert field in mongo(f"db.visits.aggregate([{stage}])").derived
+
+
+def test_mongo_filters_and_counts_still_work():
+    query = 'db.visits.aggregate([{$match: {firstName: "A"}}, {$group: {_id: "$status", n: {$sum: 1}}}])'
+    assert mongo(query).derived == set()
+    assert mongo('db.visits.distinct("firstName")').all_values
+    assert not mongo('db.visits.distinct("status")').all_values

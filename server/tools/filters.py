@@ -23,6 +23,7 @@ from server.services.filter_config_service import (
     normalize_filter_id,
     sync_query_filter_contracts,
 )
+from server.services.phi.guard import phi_guard
 from server.services.raw_query import AsyncRawQueryService
 from server.utils.custom_logger import get_logger
 
@@ -316,6 +317,7 @@ class FilterUpdate(BaseModel):
 
 
 @function_tool
+@phi_guard("connection_id")
 async def get_filter_options(
     ctx: RunContextWrapper[Any],
     connection_id: str,
