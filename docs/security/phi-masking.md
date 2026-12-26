@@ -33,9 +33,11 @@ Without the model, Smart mode hides free text instead of returning it unmasked. 
 ## How it works
 
 1. **Field names.** Fields such as `firstName`, `dob` or `phone_number` are hidden at any depth, including JSON stored in a string.
-2. **Query tracing.** `SELECT first_name AS x` and `{$project: {x: "$firstName"}}` are followed, so `x` is hidden too. A query that cannot be traced is refused.
+2. **Query tracing.** `SELECT first_name AS x` and `{$project: {x: "$firstName"}}` are followed, so `x` is hidden too, including numbers and object keys computed from an identifier. Counts stay visible. A query that cannot be traced is refused, as are `PIVOT` and functions that turn fields into rows, such as `jsonb_each`.
 3. **Text.** Patterns find phone numbers, emails, SSNs, dates of birth and HL7 patient segments. The local model finds names and addresses. Names found in a result's fields are also removed from its text.
 4. **Medical terms.** Terms such as "Baker cyst" and "Lachman negative" are kept. Add your own words, such as a product name, under **Words that are never names**.
+
+Sample rows and values are removed from schemas while masking is on.
 
 If the settings cannot be read or masking fails, the result is withheld. While masking is on, tool errors are not sent to telemetry.
 
@@ -64,5 +66,5 @@ This is a small synthetic set. Measure on your own data before relying on it.
 - Smart mode will miss some names. Use Strict where a miss is not acceptable.
 - This is not HIPAA de-identification. Visit dates, record IDs, ages and states are kept, and Safe Harbor covers more identifier types than this feature does.
 - It guards against accidental exposure, not a determined attacker: filters still run on real values, so repeated queries can confirm a guess.
-- It covers the SQL, MongoDB, DuckDB, DynamoDB and Databricks query tools and dashboard filter options. It does not cover skill APIs, external MCP servers, dashboard screenshots, saved monitor findings, or what a user types into a chat.
+- It covers the SQL, MongoDB, DuckDB, DynamoDB and Databricks query tools, saved queries, dashboard filter options and schema samples. It does not cover skill APIs, external MCP servers, dashboard screenshots, saved monitor findings, or what a user types into a chat.
 - Dashboards shown to users are not masked.

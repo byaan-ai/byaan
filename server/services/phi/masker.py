@@ -9,7 +9,7 @@ from typing import Any
 
 from server.services.phi import detector
 from server.services.phi.detector import DetectorUnavailable
-from server.services.phi.fields import is_categorical_field, is_person_container, is_sensitive_field, words
+from server.services.phi.fields import is_person_container, is_sensitive_field, words
 from server.services.phi.lineage import Lineage
 from server.services.phi.text import (
     HIDDEN,
@@ -27,9 +27,9 @@ _ID = re.compile(r"[0-9a-f]{24}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re
 _TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
 _CODE = re.compile(r"(?=.*[\d_:/])[\w:/.\-]+", re.ASCII)
 _LABEL = re.compile(r"[A-Za-z][\w\-]*", re.ASCII)
-_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"|=\s*\([^)]*\)")
-
-SMALL_NUMBER = 100_000
+_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"|`[^`]*`|(?<==)\s*\([^)]*\)|(?<=contains )\(.*\)", re.S)
+# Keys written by people rather than by a schema, such as {"Jane Doe": 3} or {"Jane": 3}
+_WRITTEN_KEY = re.compile(r"[A-Z][a-z'’-]+|.*[\s@].*|.*[^\x00-\x7f].*", re.S)
 
 
 class Masker:
@@ -41,10 +41,11 @@ class Masker:
         lineage: Lineage | None = None,
         keep_terms: frozenset[str] = frozenset(),
         detect: Detect | None = None,
+        query: str = "",
     ) -> None:
         self.strict = strict
         self.lineage = lineage or Lineage()
-        self.derived = {name.lower() for name in self.lineage.derived}
+        self.query = query
         self.keep_terms = keep_terms
         self.detect = detect or detector.detect
         self.detector_failed = False
@@ -54,51 +55,92 @@ class Masker:
     async def mask(self, value: Any) -> Any:
         """Return a masked copy of ``value``."""
         self._collect_names(value, "", self.lineage.person_context)
-        self._walk(value, "", self.lineage.person_context, False)
+        self._walk(value, "", self.lineage.person_context)
         await self._resolve_pending()
-        return self._walk(value, "", self.lineage.person_context, False)
+        return self._walk(value, "", self.lineage.person_context)
 
     async def mask_message(self, message: str) -> str:
         """Mask an error message, which databases sometimes fill with row values."""
-        text = apply_spans(message, pattern_spans(message))
+
+        def hide_unless_in_query(match: re.Match[str]) -> str:
+            # Column names the model wrote itself keep the error useful. Anything else may be a stored value.
+            quoted = match[0]
+            return quoted if quoted[0] in "'\"`" and quoted[1:-1] and quoted[1:-1] in self.query else HIDDEN
+
+        text = _QUOTED.sub(hide_unless_in_query, message)
         if not self.strict:
             try:
-                return apply_spans(message, await self._text_spans("error", message))
+                return apply_spans(text, await self._text_spans("error", text))
             except DetectorUnavailable:
                 self.detector_failed = True
-        return _QUOTED.sub(HIDDEN, text)
+        return apply_spans(text, pattern_spans(text))
+
+    def mask_schema(self, schema: Any, depth: int = 0) -> Any:
+        """Mask field names that came from the data in an inferred schema.
+
+        Handles JSON Schema (``{"properties": {...}}``) and the plain ``{"field": "type"}`` form.
+        """
+        if isinstance(schema, list):
+            return [self.mask_schema(item, depth) for item in schema]
+        if not isinstance(schema, dict):
+            return schema
+        if isinstance(schema.get("properties"), dict):
+            kept = {key: self.mask_schema(value, depth) for key, value in schema.items() if key != "properties"}
+            return kept | {"properties": self._mask_schema_fields(schema["properties"], depth)}
+        return self._mask_schema_fields(schema, depth)
+
+    def _mask_schema_fields(self, fields: dict[str, Any], depth: int) -> dict[str, Any]:
+        result = {}
+        for name, value in fields.items():
+            # A hidden object must not reveal its keys.
+            hidden = isinstance(value, dict | list) and self._is_sensitive(name, False)
+            result[self._mask_key(name, depth > 0)] = {} if hidden else self.mask_schema(value, depth + 1)
+        return result
 
     # -- structure --
 
     def _is_sensitive(self, key: str, in_person: bool) -> bool:
         lowered = key.lower()
-        if lowered in self.derived or is_sensitive_field(key):
+        if lowered in self.lineage.derived or is_sensitive_field(key):
             return True
         return lowered == "name" and in_person
 
-    def _walk(self, value: Any, key: str, in_person: bool, hide: bool) -> Any:
+    def _mask_key(self, name: str, nested: bool) -> str:
+        """Mask a field name that is itself data, such as ``{"Jane Doe": 3}``."""
+        masked = apply_spans(name, pattern_spans(name) + known_value_spans(name, self._known))
+        if masked != name or not nested or not _WRITTEN_KEY.fullmatch(name):
+            return masked
+        if self.strict or self.detector_failed:
+            return HIDDEN
+        return self._pending.setdefault(("", name), HIDDEN)
+
+    def _walk(self, value: Any, key: str, in_person: bool, depth: int = 0) -> Any:
+        if self.lineage.all_values and not isinstance(value, list | tuple | dict):
+            return value if value is None or value == "" else HIDDEN
         if isinstance(value, dict):
             in_person = in_person or is_person_container(key)
             pair_name = value.get("k") if "v" in value else None
-            result = {}
+            result: dict[str, Any] = {}
             for child_key, child in value.items():
                 name = str(child_key)
-                effective = str(pair_name) if child_key == "v" and isinstance(pair_name, str) else name
-                child_hidden = hide or self._is_sensitive(effective, in_person)
-                safe_name = apply_spans(name, pattern_spans(name))
-                result[safe_name] = self._walk(child, effective, False, child_hidden)
+                effective = pair_name if name == "v" and isinstance(pair_name, str) else name
+                safe_name = self._mask_key(name, depth > 0)
+                while safe_name in result:
+                    safe_name += "+"
+                result[safe_name] = self._hide_or_walk(child, effective, in_person, depth)
             return result
         if isinstance(value, list | tuple):
-            return [self._walk(item, key, in_person, hide) for item in value]
-        if value is None or isinstance(value, bool):
+            return [self._walk(item, key, in_person, depth) for item in value]
+        if value is None or isinstance(value, bool | int | float):
             return value
-        if isinstance(value, int | float):
-            derived_small = key.lower() in self.derived and not is_sensitive_field(key) and abs(value) < SMALL_NUMBER
-            return value if (not hide and not self.lineage.all_values) or derived_small else HIDDEN
-        text = str(value)
-        if hide or self.lineage.all_values:
-            return HIDDEN if text else text
-        return self._mask_string(key, text)
+        return self._mask_string(key, str(value))
+
+    def _hide_or_walk(self, value: Any, key: str, in_person: bool, depth: int) -> Any:
+        if not self._is_sensitive(key, in_person):
+            return self._walk(value, key, False, depth + 1)
+        # Hidden as a whole: keys, lengths and numbers computed from an identifier can reveal it too.
+        is_flag = isinstance(value, bool) and key.lower() not in self.lineage.derived
+        return value if value is None or value == "" or is_flag else HIDDEN
 
     def _mask_string(self, key: str, text: str) -> str:
         stripped = text.strip()
@@ -111,8 +153,8 @@ class Masker:
                 decoded = None
             if isinstance(decoded, dict | list):
                 self._collect_names(decoded, key, False)
-                return json.dumps(self._walk(decoded, key, False, False), ensure_ascii=False)
-        if is_categorical_field(key) and _LABEL.fullmatch(stripped):
+                return json.dumps(self._walk(decoded, key, False, 1), ensure_ascii=False)
+        if self.lineage.is_categorical(key) and _LABEL.fullmatch(stripped):
             return text
         if self.strict or self.detector_failed:
             return HIDDEN

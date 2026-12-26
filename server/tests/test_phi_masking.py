@@ -229,3 +229,100 @@ def test_mongo_filters_and_counts_still_work():
     assert mongo(query).derived == set()
     assert mongo('db.visits.distinct("firstName")').all_values
     assert not mongo('db.visits.distinct("status")').all_values
+
+
+# --- ways around the field rules, found in review ---
+
+
+async def strict(value, lineage):
+    return await Masker(True, lineage).mask(value)
+
+
+@pytest.mark.parametrize(
+    ("query", "row"),
+    [
+        ("SELECT nickname_x AS status FROM t", {"status": "Zed"}),
+        ("WITH a AS (SELECT nm AS status FROM t) SELECT status FROM a", {"status": "Zed"}),
+        ("SELECT status FROM t UNION SELECT nm FROM t", {"status": "Zed"}),
+        ("SELECT json_build_object('status', nm) AS o FROM t", {"o": {"status": "Zed"}}),
+        ("SELECT json_object_agg(first_name, 1) AS o FROM t", {"o": {"Zed": 1}}),
+        ("SELECT ascii(first_name) AS n FROM t", {"n": 90}),
+        ("SELECT length(last_name) AS n FROM t", {"n": 3}),
+        ("SELECT first_name = 'Zed' AS n FROM t", {"n": True}),
+        ("SELECT to_jsonb(p)->>'x' AS status FROM t p", {"status": "Zed"}),
+    ],
+)
+async def test_sql_output_names_are_not_trusted(query, row):
+    masked = json.dumps(await strict([row], sql_lineage(query, "postgres")))
+    assert not re.search(r"Zed|90|3|true", masked)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT e.value AS x FROM t p, jsonb_each_text(to_jsonb(p)) e",
+        "SELECT value AS x FROM t, json_each(payload)",
+        "SELECT * FROM t UNPIVOT(v FOR k IN (first_name, status))",
+    ],
+)
+def test_sql_that_turns_fields_into_rows_is_refused(query):
+    with pytest.raises(LineageError):
+        sql_lineage(query, "postgres")
+
+
+@pytest.mark.parametrize(
+    ("stages", "row"),
+    [
+        ('{$project: {status: "$nm"}}', {"status": "Zed"}),
+        ('{$project: {a: {$objectToArray: "$$ROOT"}}}, {$unwind: "$a"}, {$project: {status: "$a.v"}}', {"status": "Zed"}),
+        ('{$project: {n: {$strLenCP: "$firstName"}}}', {"n": 90}),
+        ('{$group: {_id: null, o: {$push: {k: "$firstName", v: 1}}}}, {$project: {o: {$arrayToObject: "$o"}}}', {"o": {"Zed": 1}}),
+    ],
+)  # fmt: skip
+async def test_mongo_output_names_are_not_trusted(stages, row):
+    masked = json.dumps(await strict([row], mongo(f"db.t.aggregate([{stages}])")))
+    assert "Zed" not in masked and "90" not in masked
+
+
+def test_mongo_computed_root_is_refused():
+    with pytest.raises(LineageError):
+        mongo('db.t.aggregate([{$replaceRoot: {newRoot: {$arrayToObject: [[{k: "$firstName", v: 1}]]}}}])')
+
+
+async def test_useful_groupings_stay_readable_in_strict_mode():
+    rows = [{"_id": "complete", "n": 5}]
+    lineage = mongo('db.visits.aggregate([{$group: {_id: "$status", n: {$sum: 1}}}])')
+    assert await strict(rows, lineage) == rows
+    lineage = sql_lineage("SELECT status AS s, COUNT(DISTINCT last_name) AS n FROM t GROUP BY 1", "postgres")
+    assert await strict([{"s": "complete", "n": 5}], lineage) == [{"s": "complete", "n": 5}]
+
+
+async def test_names_used_as_json_keys_are_masked():
+    row = {"byPerson": {"Danielle": 3, "Zed Zorn": 1}, "totals": {"open": 2}}
+    masked = await Masker(True).mask(row)
+    assert masked["totals"] == {"open": 2}
+    assert not re.search("Danielle|Zed", json.dumps(masked))
+    assert "Danielle" not in json.dumps(await smart().mask(row))
+
+
+async def test_quoted_error_values_are_hidden_even_if_the_detector_finds_nothing():
+    async def find_nothing(texts):
+        return [[] for _ in texts]
+
+    masker = Masker(False, detect=find_nothing, query="SELECT pain::int FROM visits")
+    assert "Zed" not in await masker.mask_message('invalid input syntax for type integer: "Zed"')
+    assert "Zed" not in await masker.mask_message("DETAIL: Failing row contains (1, Zed, null).")
+    assert await masker.mask_message('relation "visits" is locked') == 'relation "visits" is locked'
+
+
+def test_inferred_schema_does_not_repeat_hidden_keys():
+    masker = Masker(True, sql_lineage("SELECT json_object_agg(first_name, 1) AS o, id FROM t", "postgres"))
+    number = {"type": "integer"}
+    schema = {"type": "object", "properties": {"o": {"properties": {"Zed": number}}, "id": number}}
+    assert masker.mask_schema(schema)["properties"] == {"o": {}, "id": number}
+
+
+def test_plain_schema_does_not_repeat_hidden_keys():
+    masker = Masker(True, sql_lineage("SELECT json_object_agg(first_name, 1) AS o, id FROM t", "postgres"))
+    schema = [{"id": "integer", "o": {"zed": "integer"}, "by": {"Zed Zorn": "integer", "open": "integer"}}]
+    assert masker.mask_schema(schema) == [{"id": "integer", "o": {}, "by": {HIDDEN: "integer", "open": "integer"}}]

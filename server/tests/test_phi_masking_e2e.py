@@ -147,6 +147,13 @@ async def test_smart_mode_removes_identifiers_and_keeps_the_clinical_content(bya
         "SELECT json_object('a', first_name, 'b', address) AS blob FROM patients",
         "SELECT x.y FROM (SELECT email AS y FROM patients) x",
         "SELECT note AS status FROM patients",
+        "SELECT * FROM (SELECT first_name AS type, last_name AS code FROM patients)",
+        "SELECT json_group_object(first_name, id) AS totals FROM patients",
+        "SELECT json_object('status', last_name) AS state FROM patients",
+        "SELECT CASE WHEN pain > 0 THEN first_name END AS category FROM patients",
+        "SELECT a.status, b.role FROM patients a JOIN (SELECT id, last_name AS role FROM patients) b ON a.id = b.id",
+        "SELECT (SELECT max(email) FROM patients) AS version",
+        "SELECT max(address) OVER () AS stage FROM patients",
     ],
 )
 async def test_no_query_shape_leaks_an_identifier(byaan, mode, query):
@@ -269,3 +276,53 @@ async def test_filter_options_for_an_identifier_column_are_hidden():
     output = json.dumps({"success": True, "options": ["Zubeida"]})
     arguments = {"table_name": "patients", "column_name": "first_name"}
     assert json.loads(await guard.mask_output(output, arguments, policy))["options"] == [HIDDEN]
+
+
+async def test_schema_samples_are_removed_only_while_masking(byaan):
+    from server.services.phi.policy import schema_for_model
+
+    schema = {
+        "schema": {"t": {"columns": [{"name": "first_name", "sample_values": ["Zubeida"]}]}},
+        "sample_data": {"t": [{"first_name": "Zubeida"}]},
+    }
+    async with byaan.sessions() as session:
+        assert await schema_for_model(session, byaan.dataset, schema) == schema
+    await byaan.mode(MaskingMode.SMART)
+    async with byaan.sessions() as session:
+        safe = await schema_for_model(session, byaan.dataset, schema)
+    assert safe == {"schema": {"t": {"columns": [{"name": "first_name"}]}}}
+
+
+async def test_saved_query_output_is_masked():
+    policy = MaskingPolicy(mode=MaskingMode.STRICT, db_type="pg")
+    arguments = {"query": "SELECT status, last_name FROM patients", "name": "q"}
+    saved = {
+        "success": True,
+        "schema": {"type": "object", "properties": {"status": {"type": "string"}}},
+        "auto_filters_added": [{"id": "f1", "column": "last_name", "options": ["Quillfeather"]}],
+    }
+    masked = json.loads(await guard.mask_output(json.dumps(saved), arguments, policy))
+    assert masked["schema"] == saved["schema"]
+    assert masked["auto_filters_added"] == [{"id": "f1", "column": "last_name", "options": [HIDDEN]}]
+    failed = json.dumps({"success": False, "error": "Key (last_name)=(Quillfeather) already exists"})
+    assert_nothing_leaked(await guard.mask_output(failed, arguments, policy))
+
+
+def test_every_tool_that_returns_data_is_guarded():
+    import inspect
+
+    from server.tools import agentic, databricks, dataframe, dynamodb, filters, mongo, sql
+
+    expected = {
+        sql: ["execute_sql_query"],
+        mongo: ["execute_mongo_query"],
+        dataframe: ["execute_duckdb_query"],
+        dynamodb: ["execute_dynamodb_query"],
+        databricks: ["execute_databricks_query"],
+        agentic: ["save_query"],
+        filters: ["get_filter_options", "get_dashboard_filter_config", "update_dashboard_filter"],
+    }
+    for module, names in expected.items():
+        source = inspect.getsource(module)
+        for name in names:
+            assert re.search(rf"@phi_guard\([^)]*\)\nasync def {name}\(", source), name

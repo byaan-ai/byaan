@@ -21,6 +21,8 @@ from server.services.database_operations import DatabaseOperationsService
 from server.services.dataset import DatasetService
 from server.services.file_operations import DataFrameFileService
 from server.services.filter_inference_service import DashboardFilterInferenceService
+from server.services.phi.guard import phi_guard
+from server.services.phi.policy import schema_for_model
 from server.services.posthog_service import PostHogService
 from server.services.query_service import QueryService
 from server.services.redaction_service import RedactionService
@@ -297,6 +299,7 @@ async def start_html_generation(ctx: RunContextWrapper[Any]) -> str:
 
 
 @function_tool
+@phi_guard("connection_id")
 async def save_query(
     ctx: RunContextWrapper[Any], query: str, name: str, connection_id: str, is_dashboard: bool = False
 ) -> str:
@@ -1424,6 +1427,7 @@ async def get_dataset_schema_by_id(ctx: RunContextWrapper[Any], dataset_id: str)
                         try:
                             schema = json.loads(conn.schema_cache)
                             schema = _filter_redacted_from_schema(schema, redacted_tables, redacted_columns)
+                            schema = await schema_for_model(session, dataset.id, schema)
                             schema_info["schema"] = schema
                         except json.JSONDecodeError:
                             pass
@@ -1438,6 +1442,7 @@ async def get_dataset_schema_by_id(ctx: RunContextWrapper[Any], dataset_id: str)
                         try:
                             schema = json.loads(dataset.schema_cache)
                             schema = _filter_redacted_from_schema(schema, redacted_tables, redacted_columns)
+                            schema = await schema_for_model(session, dataset.id, schema)
                             schema_info["schema"] = schema
                         except json.JSONDecodeError:
                             pass

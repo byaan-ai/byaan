@@ -25,6 +25,9 @@ class MaskingMode(StrEnum):
     STRICT = "strict"
 
 
+_STRICTNESS = [MaskingMode.OFF, MaskingMode.SMART, MaskingMode.STRICT]
+
+
 @dataclass(frozen=True)
 class MaskingPolicy:
     mode: MaskingMode = MaskingMode.OFF
@@ -61,19 +64,50 @@ async def set_masking(
     )
 
 
+async def load_notebook_policy(session: AsyncSession, notebook_id: str | UUID | None) -> MaskingPolicy:
+    """The strictest mode among a notebook's datasources, or among all of them when no notebook is given."""
+    if notebook_id:
+        from server.services.dataset import DatasetService
+
+        datasets = await DatasetService.get_datasets_by_notebook(session, str(notebook_id))
+    else:
+        datasets = list((await session.execute(select(Dataset))).scalars().all())
+    mode, keep_terms = MaskingMode.OFF, set()
+    for dataset in datasets:
+        dataset_mode, terms = await get_masking(session, dataset.id)
+        mode = max(mode, dataset_mode, key=_STRICTNESS.index)
+        keep_terms.update(terms)
+    return MaskingPolicy(mode=mode, keep_terms=frozenset(keep_terms))
+
+
+def without_samples(schema: Any) -> Any:
+    """Copy a cached schema without the rows and values sampled from the data."""
+    if isinstance(schema, dict):
+        return {key: without_samples(v) for key, v in schema.items() if key not in {"sample_data", "sample_values"}}
+    return [without_samples(item) for item in schema] if isinstance(schema, list) else schema
+
+
+async def schema_for_model(session: AsyncSession, dataset_id: str | UUID, schema: Any) -> Any:
+    """Return a cached schema that is safe to show to a model. Samples stay only if masking is known to be off."""
+    try:
+        mode, _ = await get_masking(session, dataset_id)
+    except Exception:
+        mode = MaskingMode.STRICT
+    return schema if mode is MaskingMode.OFF else without_samples(schema)
+
+
 async def load_policy(session: AsyncSession, source_id: str) -> MaskingPolicy:
     """Load the policy for a connection ID or dataset ID. The strictest mode wins if datasets share a connection."""
     source = UUID(str(source_id))
     rows = await session.execute(select(Dataset).where(or_(Dataset.id == source, Dataset.connection_id == source)))
     datasets = list(rows.scalars().all())
 
-    order = [MaskingMode.OFF, MaskingMode.SMART, MaskingMode.STRICT]
     mode, keep_terms = MaskingMode.OFF, set()
     columns: dict[str, set[str]] = {}
     tables: set[str] = set()
     for dataset in datasets:
         dataset_mode, terms = await get_masking(session, dataset.id)
-        mode = max(mode, dataset_mode, key=order.index)
+        mode = max(mode, dataset_mode, key=_STRICTNESS.index)
         keep_terms.update(terms)
         for table, names in (await RedactionService.get_redacted_columns(dataset.id, session)).items():
             columns.setdefault(table, set()).update(names)

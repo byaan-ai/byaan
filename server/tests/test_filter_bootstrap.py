@@ -1,3 +1,4 @@
+import inspect
 import json
 from typing import Any
 
@@ -336,6 +337,7 @@ async def test_save_query_includes_auto_filter_bootstrap_metadata(monkeypatch: p
     save_query_fn = agentic_module.save_query
     if hasattr(save_query_fn, "on_invoke_tool"):
         save_query_fn = save_query_fn.on_invoke_tool._invoke_tool_impl.__closure__[-1].cell_contents
+    save_query_fn = inspect.unwrap(save_query_fn)
 
     response = await save_query_fn(
         ctx=ctx,

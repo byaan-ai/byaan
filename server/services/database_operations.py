@@ -1772,6 +1772,9 @@ class DatabaseOperationsService:
         - Columns have 'annotation' field with column_annotation
         """
         from server.repositories.datasource_annotations import DatasourceAnnotationRepository
+        from server.services.phi.policy import schema_for_model
+
+        schema_data = await schema_for_model(session, datasource_id, schema_data)
 
         try:
             repo = DatasourceAnnotationRepository(session)
