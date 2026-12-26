@@ -484,3 +484,27 @@ async def test_ordinary_renames_are_not_hidden():
     )
     row = {"program": "knee-90", "system": "urn:x/1", "n": 2, "v": 7, "p": [{"name": "knee-90"}]}
     assert json.loads(await mask_without_detector(row, mongo(f"db.programs.aggregate([{stages}])"))) == [row]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "json_extract(payload, '$. firstName')",
+        "json_extract(payload, '$.identifier[ 0 ].value')",
+        "json_extract(payload, '$.\"a b\".firstName')",
+    ],
+)
+def test_spaces_in_a_json_path_do_not_hide_it_from_the_check(path):
+    assert "x" in sql_lineage(f"SELECT {path} AS x FROM t", "sqlite").derived
+
+
+def test_words_in_ordinary_text_are_not_read_as_paths():
+    query = "SELECT CASE WHEN score > 5 THEN 'has identifier value' ELSE 'no phone' END AS x FROM t"
+    assert not sql_lineage(query, "sqlite").derived
+
+
+async def test_mongo_lookup_pipeline_knows_it_reads_patients():
+    stage = '{$lookup: {from: "patients", pipeline: [{$project: {label: "$name"}}], as: "p"}}'
+    lineage = mongo(f'db.programs.aggregate([{stage}, {{$project: {{program: "$name", p: 1}}}}])')
+    masked = json.loads(await mask_without_detector({"program": "knee-90", "p": [{"label": "Zorn"}]}, lineage))
+    assert masked == [{"program": "knee-90", "p": [{"label": HIDDEN}]}]

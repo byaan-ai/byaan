@@ -200,6 +200,11 @@ def _mongo_walk(node: Any, lineage: Lineage) -> None:
                 _mongo_assign("_id", value, lineage)
             elif not key.startswith("$"):
                 _mongo_assign(key, value, lineage)
+            if key == "$lookup" and isinstance(value, dict) and is_person_container(str(value.get("from", ""))):
+                outer, lineage.person_context = lineage.person_context, True
+                _mongo_walk(value, lineage)
+                lineage.person_context = outer
+                continue
             _mongo_walk(value, lineage)
 
 
@@ -276,14 +281,24 @@ def _keeps_row_field_names(column: exp.Column) -> bool:
     return isinstance(node, exp.Alias)
 
 
+def _path_keys(literal: exp.Expression) -> list[str]:
+    """The field names in a JSON path or key. Ordinary text gives none."""
+    text = str(literal.this)
+    is_key = isinstance(literal, exp.JSONPathKey)
+    if not is_key and not literal.is_string:
+        return []
+    in_json_call = isinstance(literal.parent, exp.Func) and any("json" in n for n in _function_names(literal.parent))
+    if " " in text and not (is_key or in_json_call or text.lstrip()[:1] in {"$", "{"}):
+        return []
+    return [part for part in re.split(r"[^\w-]+", text) if part and not part.isdigit()]
+
+
 def _sql_keys(node: exp.Expression) -> list[str]:
     """Every column and JSON key an expression reads."""
     columns = [column for column in node.find_all(exp.Column) if not column.find_ancestor(exp.Count)]
     keys = [part for column in columns for part in (column.table, column.name) if part]
     for literal in node.find_all(exp.Literal, exp.JSONPathKey):
-        text = str(literal.this)
-        if isinstance(literal, exp.JSONPathKey) or (literal.is_string and " " not in text):
-            keys.extend(part for part in re.split(r"[^\w-]+", text) if part and not part.isdigit())
+        keys.extend(_path_keys(literal))
     return keys
 
 
@@ -298,11 +313,9 @@ def _sql_uses_identifier(node: exp.Expression, lineage: Lineage, tables: set[str
             return True
     # JSON paths such as payload->>'firstName'
     for literal in node.find_all(exp.Literal, exp.JSONPathKey):
-        text = str(literal.this)
         is_path = isinstance(literal, exp.JSONPathKey) or isinstance(literal.parent, exp.Binary | exp.Func)
-        if is_path and " " not in text:
-            if is_sensitive_path(text.lstrip("$.")):
-                return True
+        if is_path and is_sensitive_path(".".join(_path_keys(literal))):
+            return True
     return lineage.reads_identifier(_sql_keys(node))
 
 
