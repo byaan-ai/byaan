@@ -23,6 +23,7 @@ from server.services.filter_config_service import (
     normalize_filter_id,
     sync_query_filter_contracts,
 )
+from server.services.phi.guard import phi_guard
 from server.services.raw_query import AsyncRawQueryService
 from server.utils.custom_logger import get_logger
 
@@ -316,6 +317,7 @@ class FilterUpdate(BaseModel):
 
 
 @function_tool
+@phi_guard("connection_id")
 async def get_filter_options(
     ctx: RunContextWrapper[Any],
     connection_id: str,
@@ -493,6 +495,7 @@ async def get_filter_options(
 
 
 @function_tool
+@phi_guard(None)
 async def define_dashboard_filters(ctx: RunContextWrapper[Any], filters_json: str) -> str:
     """
     Save filter configuration for the dashboard. Call this after get_filter_options.
@@ -655,6 +658,7 @@ async def define_dashboard_filters(ctx: RunContextWrapper[Any], filters_json: st
 
 
 @function_tool
+@phi_guard(None)
 async def update_dashboard_filter(ctx: RunContextWrapper[Any], filter_id: str, updates_json: str) -> str:
     """
     Update an existing filter's properties (label, type, options, etc.).
@@ -820,6 +824,7 @@ async def remove_dashboard_filter(ctx: RunContextWrapper[Any], filter_id: str) -
 
 
 @function_tool
+@phi_guard(None)
 async def get_dashboard_filter_config(ctx: RunContextWrapper[Any]) -> str:
     """
     Get the current filter configuration saved for this dashboard.

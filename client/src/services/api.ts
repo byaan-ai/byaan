@@ -1003,6 +1003,13 @@ const apiFetch = async (url: string, init?: RequestInit): Promise<Response> => {
 const API_BASE_URL = "/api";
 const API_ROOT_URL = "";
 
+export type PhiMaskingMode = 'off' | 'smart' | 'strict'
+
+export interface PhiMaskingSettings {
+  mode: PhiMaskingMode
+  keep_terms: string[]
+}
+
 export class ApiService {
   static getProjectFilePath(projectId: string, fileName: string): string {
     const normalizedProjectId = encodeURIComponent(projectId.replace(/^\/+/, ""))
@@ -1898,6 +1905,31 @@ export class ApiService {
       `${API_BASE_URL}/datasources/${datasourceId}/redactions?${params}`,
       { method: 'DELETE' }
     )
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}))
+      throw new Error(extractErrorMessage(errorData) || `HTTP error! status: ${response.status}`)
+    }
+    return await response.json()
+  }
+
+  static async getPhiMasking(datasourceId: string): Promise<StandardResponse<PhiMaskingSettings>> {
+    const response = await apiFetch(`${API_BASE_URL}/datasources/${datasourceId}/phi-masking`)
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}))
+      throw new Error(extractErrorMessage(errorData) || `HTTP error! status: ${response.status}`)
+    }
+    return await response.json()
+  }
+
+  static async updatePhiMasking(
+    datasourceId: string,
+    settings: PhiMaskingSettings
+  ): Promise<StandardResponse<PhiMaskingSettings>> {
+    const response = await apiFetch(`${API_BASE_URL}/datasources/${datasourceId}/phi-masking`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    })
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}))
       throw new Error(extractErrorMessage(errorData) || `HTTP error! status: ${response.status}`)

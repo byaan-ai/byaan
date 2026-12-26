@@ -20,6 +20,7 @@ import { ApiService, type DatabaseSchemaResponse, type DatabaseTable, type Datab
 import { showToast } from '@/utils/toast';
 import { useAppConfig } from '@/hooks/useAppConfig';
 import { isTauriApp } from '@/lib/tauri-api';
+import { PhiMaskingControl } from './PhiMaskingControl';
 
 interface DatabaseUnderstandingSectionProps {
   schema?: DatabaseSchemaResponse
@@ -501,6 +502,13 @@ export const DatabaseUnderstandingSection: React.FC<DatabaseUnderstandingSection
               </Badge>
             )}
           </div>
+          {enableEditing && (
+            <PhiMaskingControl
+              key={selectedDatasource.id}
+              datasourceId={selectedDatasource.id}
+              canEdit={canEditDatasource(selectedDatasource.created_by)}
+            />
+          )}
         </div>
       )}
 

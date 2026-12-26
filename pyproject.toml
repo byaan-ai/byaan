@@ -68,6 +68,12 @@ test = [
   "pytest-cov>=4.1.0",
   "faker>=20.0.0",
 ]
+# Local name detection for PHI masking
+phi = [
+  "gliner>=0.2.22",
+  # torch 2.16 removed torch.jit.script, which the transformers release allowed by our other pins still uses.
+  "torch>=2.4,<2.16",
+]
 
 [tool.ruff]
 line-length = 120
@@ -151,3 +157,11 @@ known-first-party = [
   "db",
   "tools",
 ]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

@@ -1,7 +1,22 @@
 import logging
 import re
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
+
+_telemetry_suppressed: ContextVar[bool] = ContextVar("telemetry_suppressed", default=False)
+
+
+@contextmanager
+def suppress_telemetry() -> Iterator[None]:
+    """Keep log messages local while handling data that may identify a person."""
+    token = _telemetry_suppressed.set(True)
+    try:
+        yield
+    finally:
+        _telemetry_suppressed.reset(token)
 
 
 class CustomLogger:
@@ -20,6 +35,8 @@ class CustomLogger:
 
     def _send_to_posthog(self, exception: Exception, message: str, context: dict[str, Any] | None = None):
         """Send error information to PostHog for tracking."""
+        if _telemetry_suppressed.get():
+            return
         try:
             from server.services.posthog_service import PostHogService
 
@@ -39,6 +56,8 @@ class CustomLogger:
 
     def _send_event_to_posthog(self, event_name: str, message: str, context: dict[str, Any] | None = None):
         """Send non-error events to PostHog for tracking."""
+        if _telemetry_suppressed.get():
+            return
         try:
             from server.services.posthog_service import PostHogService
 

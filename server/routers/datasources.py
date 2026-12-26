@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
@@ -22,6 +23,7 @@ from server.schemas.datasource_annotations import (
 )
 from server.schemas.standard_response import success_response
 from server.services.dataset import DatasetService
+from server.services.phi.policy import MAX_KEEP_TERMS, MaskingMode, get_masking, set_masking
 from server.services.query_cache import query_result_cache
 from server.utils.custom_logger import get_logger
 
@@ -612,6 +614,50 @@ async def delete_datasource_annotation(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to delete annotation: {str(e)}"
         )
+
+
+class PhiMaskingUpdate(BaseModel):
+    """Masking mode for one datasource, with words that should never be treated as names."""
+
+    mode: MaskingMode
+    keep_terms: list[str] = Field(default_factory=list, max_length=MAX_KEEP_TERMS)
+
+
+async def _get_dataset_or_404(session: AsyncSession, datasource_id: str) -> Dataset:
+    dataset = await DatasetService.get_dataset(session, datasource_id)
+    if not dataset:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Datasource not found")
+    return dataset
+
+
+@router.get("/datasources/{datasource_id}/phi-masking")
+async def get_phi_masking(
+    datasource_id: str,
+    auth: AuthContext = Depends(require_scope(Scope.DATASET_READ)),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Get the masking mode applied before query results reach a model."""
+    await _get_dataset_or_404(session, datasource_id)
+    mode, keep_terms = await get_masking(session, datasource_id)
+    return success_response(data={"mode": mode.value, "keep_terms": keep_terms}, message="Masking mode retrieved")
+
+
+@router.put("/datasources/{datasource_id}/phi-masking")
+async def update_phi_masking(
+    datasource_id: str,
+    payload: PhiMaskingUpdate,
+    auth: AuthContext = Depends(require_any_scope(Scope.DATASET_UPDATE, Scope.DATASET_UPDATE_OWN)),
+    session: AsyncSession = Depends(get_async_session),
+):
+    """Change the masking mode. Deliberately not available as an agent or MCP tool."""
+    dataset = await _get_dataset_or_404(session, datasource_id)
+    if not auth.has_scope(Scope.DATASET_UPDATE) and str(dataset.created_by) != str(auth.user_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only update datasources you created")
+    previous, _ = await get_masking(session, datasource_id)
+    await set_masking(session, datasource_id, payload.mode, payload.keep_terms, auth.user_id)
+    logger.info(f"PHI masking for {datasource_id} changed from {previous.value} to {payload.mode.value}")
+    _, keep_terms = await get_masking(session, datasource_id)
+    return success_response(data={"mode": payload.mode.value, "keep_terms": keep_terms}, message="Masking mode saved")
 
 
 @router.get("/datasources/{datasource_id}/redactions")

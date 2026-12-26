@@ -13,6 +13,7 @@ from server.auth.tenant_context import set_tenant_id
 from server.db.session import get_async_session
 from server.repositories.connections import ConnectionRepository
 from server.services.database_operations import AsyncDatabaseService
+from server.services.phi.guard import phi_guard
 from server.tools.plan_tools import check_plan_gate
 from server.utils.custom_logger import get_logger
 
@@ -94,6 +95,7 @@ def validate_databricks_query(query: str) -> str:
 
 
 @function_tool
+@phi_guard("connection_id")
 async def execute_databricks_query(
     ctx: RunContextWrapper[Any], connection_id: str, query: str, limit: int = 5, timeout: int = 120
 ) -> str:

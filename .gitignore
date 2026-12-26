@@ -177,3 +177,6 @@ project_x.egg-info
 project_x.egg-info/*
 __pycache__/
 **/__pycache__/
+
+# Added by ggshield
+.cache_ggshield

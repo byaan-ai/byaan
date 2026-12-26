@@ -13,12 +13,14 @@ from server.auth.tenant_context import set_tenant_id
 from server.db.session import get_async_session
 from server.repositories.datasets import DatasetRepository
 from server.services.file_operations import DataFrameFileService
+from server.services.phi.guard import phi_guard
 from server.tools.plan_tools import check_plan_gate
 
 logger = logging.getLogger(__name__)
 
 
 @function_tool
+@phi_guard("dataset_id")
 async def execute_duckdb_query(
     ctx: RunContextWrapper[Any],
     dataset_id: str,
