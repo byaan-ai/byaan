@@ -384,3 +384,33 @@ async def test_names_in_health_records_are_removed_from_notes_too():
     row = {"name": [{"text": "Zed Zorn"}], "contact": {"name": {"given": ["Quilla"]}}, "note": "Zorn met Quilla today"}
     masked = await Masker(False, detect=find_nothing).mask(row)
     assert masked["note"] == "[NAME] met [NAME] today"
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["identifier->0->>'value'", "payload->'identifier'", "(p.identifier)->'value'", "resource->'name'->0->>'text'"],
+)
+def test_sql_health_record_shapes_are_traced(source):
+    assert "x" in sql_lineage(f"SELECT {source} AS x FROM t p", "postgres").derived
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        '"$resource.identifier.0.value"',
+        '"$resource.identifier"',
+        '{$map: {input: "$identifier", as: "i", in: "$$i.value"}}',
+        '{$getField: {field: "value", input: {$first: "$identifier"}}}',
+    ],
+)
+def test_mongo_health_record_shapes_are_traced(expression):
+    assert "x" in mongo(f"db.t.aggregate([{{$project: {{x: {expression}}}}}])").derived
+
+
+def test_ordinary_names_and_values_stay_visible():
+    assert not sql_lineage("SELECT name AS program, score->>'value' AS v FROM programs", "postgres").derived
+    assert not mongo('db.programs.aggregate([{$project: {program: "$name", v: "$score.value"}}])').derived
+
+
+async def test_strict_hides_record_numbers_whatever_the_query_calls_them():
+    assert await Masker(True).mask([{"x": "A778812", "y": "00778812"}]) == [{"x": HIDDEN, "y": HIDDEN}]

@@ -16,9 +16,9 @@ import sqlglot
 from sqlglot import exp
 
 from server.services.phi.fields import (
+    has_sensitive_pair,
     is_categorical_field,
     is_person_container,
-    is_sensitive_child,
     is_sensitive_path,
 )
 
@@ -99,6 +99,20 @@ def _mongo_uses_identifier(node: Any, lineage: Lineage) -> bool:
     return False
 
 
+def _mongo_keys(node: Any) -> list[str]:
+    """Every field name an expression reads, in order."""
+    if isinstance(node, str):
+        return _mongo_path(node).split(".") if node.startswith("$") else []
+    if isinstance(node, list):
+        return [key for item in node for key in _mongo_keys(item)]
+    if not isinstance(node, dict):
+        return []
+    field = node.get("$getField")
+    field = field.get("field") if isinstance(field, dict) else field
+    keys = [key for operator, value in node.items() if operator != "$literal" for key in _mongo_keys(value)]
+    return [*keys, field] if isinstance(field, str) else keys
+
+
 def _mongo_assign(name: str, node: Any, lineage: Lineage) -> None:
     name = name.split(".")[-1]
     if isinstance(node, dict):
@@ -114,7 +128,7 @@ def _mongo_assign(name: str, node: Any, lineage: Lineage) -> None:
             return
     if isinstance(node, str) and node in _WHOLE_DOCUMENT:
         return  # Nested under this name with its field names intact.
-    if _mongo_uses_identifier(node, lineage):
+    if _mongo_uses_identifier(node, lineage) or has_sensitive_pair(_mongo_keys(node)):
         lineage.add_derived(name)
     if isinstance(node, str) and node.startswith("$"):
         lineage.add_source(name, lineage.is_categorical(_mongo_path(node).split(".")[-1]))
@@ -212,7 +226,7 @@ def _sql_uses_identifier(node: exp.Expression, lineage: Lineage, tables: set[str
         if name.lower() in tables and not column.table and not _keeps_row_field_names(column):
             return True
     # JSON paths such as payload->>'firstName'
-    keys: list[str] = []
+    keys = [part for column in node.find_all(exp.Column) for part in (column.table, column.name)]
     for literal in node.find_all(exp.Literal, exp.JSONPathKey):
         text = str(literal.this)
         is_path = isinstance(literal, exp.JSONPathKey) or isinstance(literal.parent, exp.Binary | exp.Func)
@@ -220,9 +234,7 @@ def _sql_uses_identifier(node: exp.Expression, lineage: Lineage, tables: set[str
             keys.extend(part for part in re.split(r"[^\w-]+", text) if part and not part.isdigit())
             if is_sensitive_path(text.lstrip("$.")):
                 return True
-    if any(is_sensitive_child(parent, child) for parent in keys for child in keys):
-        return True
-    return False
+    return has_sensitive_pair(keys)
 
 
 def _projections(node: exp.Expression) -> list[exp.Expression]:
