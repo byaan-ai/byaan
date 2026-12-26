@@ -281,27 +281,39 @@ def _keeps_row_field_names(column: exp.Column) -> bool:
     return isinstance(node, exp.Alias)
 
 
-_JSON_PATH = re.compile(r"\s*(?:(?:strict|lax)\s+)?[${]", re.I)
+_JSON_ACCESS = (exp.JSONExtract, exp.JSONExtractScalar, exp.JSONBExtract, exp.JSONBExtractScalar, exp.Bracket)
+_SHOWS_TEXT = (exp.Predicate, exp.If, exp.Case, exp.DPipe, exp.Concat, exp.Coalesce, exp.Alias)
 
 
-def _inside_json_call(node: exp.Expression) -> bool:
-    parent = node.parent
-    while parent is not None and not isinstance(parent, exp.Alias | exp.Query):
-        if isinstance(parent, exp.Func) and any("json" in name for name in _function_names(parent)):
-            return True
+def _is_ordinary_text(literal: exp.Expression) -> bool:
+    """True for text that is compared or shown. Any other text may name a field, so it is checked as one."""
+    parent = literal.parent
+    while isinstance(parent, exp.Paren | exp.Cast | exp.Tuple):
         parent = parent.parent
-    return False
+    return isinstance(parent, _SHOWS_TEXT) and not isinstance(parent, _JSON_ACCESS)
 
 
-def _path_keys(literal: exp.Expression) -> list[str]:
-    """The field names in a JSON path or key, such as ``Date of Birth``. Ordinary text gives none."""
+def _field_names(literal: exp.Expression) -> list[list[str]]:
+    """The field names a piece of text may hold, read as whole keys and as single words.
+
+    JSON paths have many spellings: ``$.a.b``, ``/a/b``, ``{a,b}``, ``$."Date of Birth"``, ``$.a ? (@.b > 1).c``.
+    """
     text = str(literal.this)
-    if isinstance(literal, exp.JSONPathKey):
-        return [text]
-    if not literal.is_string or (" " in text and not (_JSON_PATH.match(text) or _inside_json_call(literal))):
+    if not isinstance(literal, exp.JSONPathKey) and (not literal.is_string or _is_ordinary_text(literal)):
         return []
-    keys = (key.strip() for key in re.split(r"[.,$\[\]{}()\"']+", text))
-    return [key for key in keys if key and not key.isdigit()]
+    keys = [key.strip() for key in re.split(r"[.,$/:\[\]{}()\"']+", text)]
+    readings = [[text], keys, re.split(r"[^\w-]+", text)]
+    return [[key for key in reading if key and not key.isdigit()] for reading in readings]
+
+
+def _has_computed_key(node: exp.Expression) -> bool:
+    """True when a JSON key is built while the query runs, as in ``payload->>('first' || 'Name')``."""
+    for access in node.find_all(*_JSON_ACCESS):
+        key = access.args.get("expression") or access.expressions
+        for part in key if isinstance(key, list) else [key]:
+            if part.find(exp.Column, exp.DPipe, exp.Concat, exp.Query, exp.Anonymous):
+                return True
+    return False
 
 
 def _sql_keys(node: exp.Expression) -> list[str]:
@@ -309,7 +321,7 @@ def _sql_keys(node: exp.Expression) -> list[str]:
     columns = [column for column in node.find_all(exp.Column) if not column.find_ancestor(exp.Count)]
     keys = [part for column in columns for part in (column.table, column.name) if part]
     for literal in node.find_all(exp.Literal, exp.JSONPathKey):
-        keys.extend(_path_keys(literal))
+        keys.extend(key for reading in _field_names(literal) for key in reading)
     return keys
 
 
@@ -322,12 +334,12 @@ def _sql_uses_identifier(node: exp.Expression, lineage: Lineage, tables: set[str
             return True
         if name.lower() in tables and not column.table and not _keeps_row_field_names(column):
             return True
-    # JSON paths such as payload->>'firstName'
+    if _has_computed_key(node):
+        return True
     for literal in node.find_all(exp.Literal, exp.JSONPathKey):
-        is_path = isinstance(literal, exp.JSONPathKey) or isinstance(literal.parent, exp.Binary | exp.Func)
-        keys = _path_keys(literal) if is_path or _inside_json_call(literal) else []
-        if any(is_sensitive_path(key) for key in [*keys, ".".join(keys)]):
-            return True
+        for keys in _field_names(literal):
+            if is_sensitive_path(".".join(keys), lineage.person_context) or any(map(is_sensitive_path, keys)):
+                return True
     return lineage.reads_identifier(_sql_keys(node))
 
 

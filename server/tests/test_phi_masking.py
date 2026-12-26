@@ -539,3 +539,64 @@ async def test_mongo_birth_date_with_spaces_in_its_name():
     for path in ('"$Date of Birth"', '{$getField: "Date of Birth"}', '{$toString: "$info.Date of Birth"}'):
         lineage = mongo(f"db.t.aggregate([{{$project: {{x: {path}}}}}])")
         assert await Masker(True, lineage).mask([{"x": "1951-03-14"}]) == [{"x": HIDDEN}]
+
+
+@pytest.mark.parametrize("is_strict", [True, False])
+@pytest.mark.parametrize(
+    ("dialect", "source"),
+    [
+        ("postgres", "payload['Date of Birth']"),
+        ("postgres", "payload['info']['birthDate']"),
+        ("postgres", "payload[('Date of Birth')::text]"),
+        ("postgres", "jsonb_path_query_first(payload, '$.identifier ? (@.system == \"u\").value')"),
+        ("postgres", "jsonb_path_query_first(payload, '$.patient.name ? (@ != \"\")')"),
+        ("postgres", "payload->>('birth' || 'Date')"),
+        ("postgres", "payload->>(SELECT k FROM keys LIMIT 1)"),
+        ("postgres", "payload->>k"),
+        ("postgres", "COALESCE(payload->>'Date of Birth', '')"),
+        ("postgres", "CASE WHEN a = 1 THEN payload->>'Date of Birth' END"),
+        ("duckdb", "json_extract_string(payload, '/Date of Birth')"),
+        ("duckdb", "json_extract_string(payload, '/identifier/0/value')"),
+        ("duckdb", "payload->>'/patient/name'"),
+        ("duckdb", "json_extract_string(payload, '/name/0/text')"),
+        ("duckdb", "payload.info['birthDate']"),
+        ("mysql", "payload->>'$.\"Date of Birth\"'"),
+        ("mysql", "JSON_UNQUOTE(JSON_EXTRACT(payload, '$.birthDate'))"),
+        ("sqlite", "payload->>'Date of Birth'"),
+        ("snowflake", "payload:info.birthDate::string"),
+        ("snowflake", "GET_PATH(payload, 'info.birthDate')"),
+        ("databricks", "payload:birthDate"),
+        ("databricks", "get_json_object(payload, '$.birthDate')"),
+    ],
+)
+async def test_every_way_to_read_a_json_field_is_traced(dialect, source, is_strict):
+    async def find_nothing(texts):
+        return [[] for _ in texts]
+
+    lineage = sql_lineage(f"SELECT {source} AS x FROM t", dialect)
+    masked = await Masker(is_strict, lineage, detect=find_nothing).mask([{"x": "1951-03-14"}])
+    assert masked == [{"x": HIDDEN}]
+
+
+def test_json_name_of_a_person_is_traced():
+    assert "x" in sql_lineage("SELECT payload->>'name' AS x FROM patients", "postgres").derived
+    assert "x" not in sql_lineage("SELECT payload->>'name' AS x FROM programs", "postgres").derived
+    assert "x" not in sql_lineage("SELECT payload->'program'->>'title' AS x FROM patients", "postgres").derived
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "CASE WHEN kind = 'phone' THEN 'date of birth missing' ELSE 'first name' END",
+        "COUNT(*) FILTER (WHERE channel = 'email')",
+        "SUM(CASE WHEN channel IN ('phone', 'email') THEN 1 ELSE 0 END)",
+        "date_trunc('month', created_at)",
+        "to_char(created_at, 'YYYY-MM')",
+        "payload->'scores'->0->>'total'",
+        "channel LIKE '%phone%'",
+        "'email: ' || kind",
+        "COALESCE(kind, 'phone')",
+    ],
+)
+def test_ordinary_text_in_a_query_hides_nothing(source):
+    assert not sql_lineage(f"SELECT {source} AS x FROM t", "postgres").derived
