@@ -306,13 +306,47 @@ def _field_names(literal: exp.Expression) -> list[list[str]]:
     return [[key for key in reading if key and not key.isdigit()] for reading in readings]
 
 
+_JSON_READERS = re.compile(r"(json|variant).*(extract|query|value|path|get|object$)|^get_(path|json_object)|^get$")
+_JSON_BUILDERS = re.compile(r"(build|agg|to_json|array_length)|^(json|jsonb)_object$")
+# Wildcards return fields without naming them, and escapes can spell a name in another way.
+_UNNAMED_FIELDS = re.compile(r"\.\s*\*|\*\*|\.\.|keyvalue|\\")
+
+
+def _reads_json(node: exp.Expression) -> bool:
+    if isinstance(node, _JSON_ACCESS):
+        return True
+    names = _function_names(node)
+    return any(_JSON_READERS.search(name) for name in names) and not any(_JSON_BUILDERS.search(n) for n in names)
+
+
+def _is_constant_key(key: Any) -> bool:
+    while isinstance(key, exp.Paren | exp.Cast | exp.Neg):
+        key = key.this
+    if isinstance(key, exp.Slice):
+        return all(_is_constant_key(part) for part in (key.this, key.expression) if part is not None)
+    if isinstance(key, exp.JSONPath):
+        # "[*]" lists array items and is fine. ".*" lists fields.
+        lists_fields = any(
+            not isinstance(part.parent, exp.JSONPathSubscript) for part in key.find_all(exp.JSONPathWildcard)
+        )
+        return not lists_fields and not key.find(exp.JSONPathRecursive, exp.JSONPathScript, exp.JSONPathFilter)
+    return isinstance(key, exp.Literal) and not (key.is_string and _UNNAMED_FIELDS.search(str(key.this)))
+
+
 def _has_computed_key(node: exp.Expression) -> bool:
-    """True when a JSON key is built while the query runs, as in ``payload->>('first' || 'Name')``."""
-    for access in node.find_all(*_JSON_ACCESS):
-        key = access.args.get("expression") or access.expressions
-        for part in key if isinstance(key, list) else [key]:
-            if part.find(exp.Column, exp.DPipe, exp.Concat, exp.Query, exp.Anonymous):
-                return True
+    """True unless every JSON key is a plain constant, so that the field it reads can be checked."""
+    for access in node.find_all(exp.Bracket, exp.Func):
+        if not _reads_json(access):
+            continue
+        arguments = [
+            part
+            for value in access.args.values()
+            for part in (value if isinstance(value, list) else [value])
+            if isinstance(part, exp.Expression)
+        ]
+        # The first argument is the document. Typed and unknown functions both keep it first.
+        if not all(_is_constant_key(key) for key in arguments[1:] if not isinstance(key, exp.Identifier | exp.Var)):
+            return True
     return False
 
 

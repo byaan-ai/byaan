@@ -600,3 +600,54 @@ def test_json_name_of_a_person_is_traced():
 )
 def test_ordinary_text_in_a_query_hides_nothing(source):
     assert not sql_lineage(f"SELECT {source} AS x FROM t", "postgres").derived
+
+
+@pytest.mark.parametrize(
+    ("dialect", "source"),
+    [
+        ("postgres", "payload->>COALESCE('birthDate', 'x')"),
+        ("postgres", "payload->>(CASE WHEN true THEN 'birthDate' END)"),
+        ("postgres", "payload->>lower('BIRTHXDATE')"),
+        ("postgres", "payload->>replace('birthXDate', 'X', '')"),
+        ("postgres", "payload->>substring('abirthDate' from 2)"),
+        ("postgres", "payload->>reverse('etaDhtrib')"),
+        ("postgres", "payload[concat('birth', 'Date')]"),
+        ("postgres", "jsonb_extract_path_text(payload, 'info', 'birth' || 'Date')"),
+        ("postgres", "jsonb_path_query_first(payload, ('$.birth' || 'Date')::jsonpath)"),
+        ("postgres", "jsonb_path_query_first(payload, '$.*')"),
+        ("postgres", "jsonb_path_query_array(payload, '$.**')"),
+        ("postgres", "jsonb_path_query_first(payload, '$.keyvalue().value')"),
+        ("postgres", "jsonb_path_query_first(payload, '$.\\u0062irthDate')"),
+        ("duckdb", "json_extract_string(payload, '$.*')"),
+        ("duckdb", "json_extract_string(payload, concat('$.birth', 'Date'))"),
+        ("sqlite", "json_extract(payload, '$.a', '$.birth' || 'Date')"),
+        ("mysql", "JSON_EXTRACT(payload, '$**.x')"),
+        ("snowflake", "GET_PATH(payload, 'birth' || 'Date')"),
+        ("databricks", "get_json_object(payload, concat('$.birth', 'Date'))"),
+    ],
+)
+async def test_json_fields_chosen_while_the_query_runs_are_hidden(dialect, source):
+    lineage = sql_lineage(f"SELECT {source} AS x FROM t", dialect)
+    assert await Masker(True, lineage).mask([{"x": "1951-03-14"}]) == [{"x": HIDDEN}]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "source"),
+    [
+        ("postgres", "payload->'scores'->>-1"),
+        ("postgres", "scores[1]"),
+        ("postgres", "scores[1:2]"),
+        ("postgres", "payload#>>'{scores,0,total}'"),
+        ("postgres", "jsonb_path_query_first(payload, '$.scores[*].total')"),
+        ("postgres", "json_build_object('total', total, 'unit', unit)"),
+        ("postgres", "jsonb_array_length(scores)"),
+        ("postgres", "json_agg(score)"),
+        ("sqlite", "json_extract(payload, '$.scores[0].total')"),
+        ("duckdb", "json_extract_string(payload, '$.scores[*].total')"),
+        ("mysql", "payload->>'$.scores[0].total'"),
+        ("snowflake", "payload:scores[0].total::int"),
+        ("postgres", "regexp_replace(code, '\\d+', '')"),
+    ],
+)
+def test_ordinary_json_reads_stay_visible(dialect, source):
+    assert not sql_lineage(f"SELECT {source} AS x FROM t", dialect).derived
